@@ -18,6 +18,9 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
 infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15"], group=G_INFO)
+infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
+showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
+infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
 
 const string G_MTF = "03. МУЛЬТИТАЙМФРЕЙМ"
 tf1 = input.timeframe("5", "Таймфрейм 1", group=G_MTF)
@@ -37,9 +40,9 @@ f_direction_text(int direction) =>
     direction == 1 ? "ВВЕРХ" : direction == -1 ? "ВНИЗ" : "НЕЙТРАЛЬНО"
 
 f_module_cell(table target, int row, string moduleName, string result, string purpose, color resultColor) =>
-    table.cell(target, 0, row, moduleName, text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 10))
-    table.cell(target, 1, row, result, text_color=resultColor, text_size=size.tiny, bgcolor=color.new(color.black, 10))
-    table.cell(target, 2, row, purpose, text_color=color.silver, text_size=size.tiny, bgcolor=color.new(color.black, 10))
+    table.cell(target, 0, row, moduleName, text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
+    table.cell(target, 1, row, result, text_color=resultColor, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
+    table.cell(target, 2, row, showInfoPurpose ? purpose : "", text_color=color.silver, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
 
 // ─────────────────────────────────────────────────────────────
 // 01 MOMENTUM — импульс свечи и асимметричная память
@@ -362,9 +365,9 @@ if barstate.islast
 var table infoTable = table.new(position.bottom_right, 3, 6, border_width=0)
 if barstate.islast
     if showInfo
-        table.cell(infoTable, 0, 0, "МОДУЛЬ", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.teal, 65))
-        table.cell(infoTable, 1, 0, "СОСТОЯНИЕ", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.teal, 65))
-        table.cell(infoTable, 2, 0, "ЧТО И ЗАЧЕМ", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.teal, 65))
+        table.cell(infoTable, 0, 0, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
+        table.cell(infoTable, 1, 0, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
+        table.cell(infoTable, 2, 0, showInfoPurpose ? "ЧТО И ЗАЧЕМ" : "", text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
         if infoPage == "1–5"
             f_module_cell(infoTable, 1, "01 MOMENTUM", sMomentum, "Сила и устойчивость импульса", vMomentum == 1 ? color.lime : vMomentum == -1 ? color.red : color.silver)
             f_module_cell(infoTable, 2, "02 PRESSURE", sPressure, "Перевес по геометрии свечи и активности", vPressure == 1 ? color.lime : vPressure == -1 ? color.red : color.silver)
