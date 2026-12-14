@@ -1,0 +1,116 @@
+//@version=6
+indicator("SNIPER LAB | PRESSURE", shorttitle="SNIPER PRESS", overlay=false, precision=1, max_labels_count=100)
+
+// SNIPER LAB: экспериментальная модель относительного давления сторон.
+// Это оценка по OHLC и активности объёма (на FX/CFD обычно тикового),
+// а не реальные биржевые данные о заявках или исполненных покупках/продажах.
+// Модуль тестируется отдельно и не меняет сигналы SNIPER V5.3.
+
+// 01. НАСТРОЙКИ
+const string g1 = "01. НАСТРОЙКИ"
+onlyM1 = input.bool(true, "Работать только на M1", group=g1)
+confirmedOnly = input.bool(true, "Обновлять оценку после закрытия свечи", group=g1)
+activityWindow = input.int(24, "Окно оценки активности", minval=5, maxval=100, group=g1)
+memoryHold = input.float(0.68, "Удержание давления", minval=0.10, maxval=0.95, step=0.01, group=g1)
+counterResponse = input.float(0.52, "Реакция на встречное давление", minval=0.10, maxval=0.95, step=0.01, group=g1)
+weakLevel = input.float(18, "Порог заметного давления", minval=5, maxval=60, step=1, group=g1)
+strongLevel = input.float(42, "Порог сильного давления", minval=15, maxval=90, step=1, group=g1)
+
+const string g2 = "02. ОТОБРАЖЕНИЕ"
+showLevels = input.bool(true, "Показывать уровни", group=g2)
+showColumns = input.bool(true, "Показывать столбцы давления", group=g2)
+showTurns = input.bool(true, "Отмечать смену преимущества", group=g2)
+showPanel = input.bool(true, "Показывать панель сторон", group=g2)
+
+// 03. ОЦЕНКА СВЕЧИ
+float candleRange = math.max(high - low, syminfo.mintick)
+float closeLocation = math.max(-1.0, math.min(1.0, 2.0 * (close - low) / candleRange - 1.0))
+float upperWick = high - math.max(open, close)
+float lowerWick = math.min(open, close) - low
+float wickBalance = (lowerWick - upperWick) / candleRange
+float bodyShare = (close - open) / candleRange
+
+// Положение закрытия показывает, кто удержал цену к концу свечи.
+// Баланс теней оценивает отбой от экстремумов. Тело имеет меньший вес.
+float candleControl = 0.52 * closeLocation + 0.30 * wickBalance + 0.18 * bodyShare
+
+// 04. ОТНОСИТЕЛЬНАЯ АКТИВНОСТЬ
+// Базовый уровень объёма рассчитывается собственным скользящим окном,
+// без готовых индикаторных функций. Если объём недоступен, активность нейтральна.
+float activitySum = 0.0
+int validVolumeBars = 0
+for i = 1 to activityWindow
+    float v = nz(volume[i], 0.0)
+    if v > 0
+        activitySum += v
+        validVolumeBars += 1
+float averageActivity = validVolumeBars > 0 ? activitySum / validVolumeBars : na
+float currentActivity = nz(volume, 0.0)
+float activityRatio = not na(averageActivity) and averageActivity > 0 and currentActivity > 0 ? currentActivity / averageActivity : 1.0
+float activityWeight = math.max(0.55, math.min(1.80, math.sqrt(activityRatio)))
+float pressureInput = candleControl * activityWeight
+
+// 05. ПАМЯТЬ ДАВЛЕНИЯ
+// Сторона, усиливающая прежнее преимущество, накапливает его плавно.
+// Встречное давление быстрее сокращает прежнее преимущество.
+var float pressureMemory = 0.0
+float previousPressure = nz(pressureMemory[1], 0.0)
+bool sameSide = previousPressure == 0.0 or pressureInput * previousPressure >= 0.0
+float activeMemory = sameSide ? memoryHold : counterResponse
+pressureMemory := previousPressure * activeMemory + pressureInput * (1.0 - activeMemory)
+float pressureValue = math.max(-100.0, math.min(100.0, pressureMemory * 100.0))
+
+// 06. ДОПУСК, СТОРОНЫ И СОСТОЯНИЕ
+bool timeframeAllowed = not onlyM1 or (timeframe.isminutes and timeframe.multiplier == 1)
+bool barAllowed = not confirmedOnly or barstate.isconfirmed
+bool active = timeframeAllowed
+float visiblePressure = active ? pressureValue : na
+float buyersShare = math.max(0.0, math.min(100.0, 50.0 + pressureValue * 0.5))
+float sellersShare = 100.0 - buyersShare
+
+bool buyerAdvantage = active and pressureValue >= weakLevel
+bool sellerAdvantage = active and pressureValue <= -weakLevel
+bool strongBuyer = active and pressureValue >= strongLevel
+bool strongSeller = active and pressureValue <= -strongLevel
+bool buyerTurn = barAllowed and buyerAdvantage and pressureValue[1] < weakLevel
+bool sellerTurn = barAllowed and sellerAdvantage and pressureValue[1] > -weakLevel
+
+// 07. ВИЗУАЛИЗАЦИЯ
+color pressureColor = pressureValue >= 0 ? color.new(color.aqua, 12) : color.new(color.orange, 12)
+plot(showColumns ? visiblePressure : na, "SNIPER PRESSURE — перевес сторон", color=pressureColor, style=plot.style_columns, linewidth=2)
+plot(visiblePressure, "Линия давления", color=color.white, linewidth=2)
+hline(0, "Равное преимущество", color=color.new(color.gray, 50))
+plot(showLevels ? weakLevel : na, "Порог покупателей", color=color.new(color.aqua, 60))
+plot(showLevels ? -weakLevel : na, "Порог продавцов", color=color.new(color.orange, 60))
+plot(showLevels ? strongLevel : na, "Сильное давление покупателей", color=color.new(color.lime, 25))
+plot(showLevels ? -strongLevel : na, "Сильное давление продавцов", color=color.new(color.red, 25))
+
+plotshape(showTurns and buyerTurn, title="Преимущество покупателей", style=shape.triangleup, location=location.bottom, color=color.aqua, size=size.small, text="ПОК")
+plotshape(showTurns and sellerTurn, title="Преимущество продавцов", style=shape.triangledown, location=location.top, color=color.orange, size=size.small, text="ПРОД")
+
+plot(pressureValue, "Значение давления", display=display.data_window)
+plot(buyersShare, "Оценка доли покупателей", display=display.data_window)
+plot(sellersShare, "Оценка доли продавцов", display=display.data_window)
+plot(activityRatio, "Активность к среднему", display=display.data_window)
+
+// 08. ИНФОРМАЦИОННАЯ ПАНЕЛЬ
+var table pressureTable = table.new(position.top_right, 2, 4, border_width=1)
+if barstate.islast
+    if showPanel
+        string sideText = not timeframeAllowed ? "НУЖЕН M1" : strongBuyer ? "СИЛЬНОЕ ДАВЛЕНИЕ ПОКУПАТЕЛЕЙ" : strongSeller ? "СИЛЬНОЕ ДАВЛЕНИЕ ПРОДАВЦОВ" : buyerAdvantage ? "ПРЕИМУЩЕСТВО ПОКУПАТЕЛЕЙ" : sellerAdvantage ? "ПРЕИМУЩЕСТВО ПРОДАВЦОВ" : "ЯВНОГО ПРЕИМУЩЕСТВА НЕТ"
+        color sideColor = not timeframeAllowed ? color.gray : buyerAdvantage ? color.new(color.teal, 20) : sellerAdvantage ? color.new(color.orange, 20) : color.new(color.gray, 45)
+        table.cell(pressureTable, 0, 0, "ПОКУПАТЕЛИ", text_color=color.aqua)
+        table.cell(pressureTable, 1, 0, str.tostring(buyersShare, "#.0") + "%", text_color=color.aqua)
+        table.cell(pressureTable, 0, 1, "ПРОДАВЦЫ", text_color=color.orange)
+        table.cell(pressureTable, 1, 1, str.tostring(sellersShare, "#.0") + "%", text_color=color.orange)
+        table.cell(pressureTable, 0, 2, "ОЦЕНКА", text_color=color.white)
+        table.cell(pressureTable, 1, 2, str.tostring(pressureValue, "#.0"), text_color=color.white)
+        table.cell(pressureTable, 0, 3, sideText, text_color=color.white, bgcolor=sideColor)
+        table.cell(pressureTable, 1, 3, "PRESSURE", text_color=color.white, bgcolor=sideColor)
+    else
+        table.clear(pressureTable, 0, 0, 1, 3)
+
+alertcondition(buyerTurn, "SNIPER PRESSURE: перевес покупателей", "SNIPER PRESSURE: появилось преимущество покупателей | {{ticker}}")
+alertcondition(sellerTurn, "SNIPER PRESSURE: перевес продавцов", "SNIPER PRESSURE: появилось преимущество продавцов | {{ticker}}")
+alertcondition(strongBuyer and barAllowed, "SNIPER PRESSURE: сильное давление покупателей", "SNIPER PRESSURE: сильное давление покупателей | {{ticker}}")
+alertcondition(strongSeller and barAllowed, "SNIPER PRESSURE: сильное давление продавцов", "SNIPER PRESSURE: сильное давление продавцов | {{ticker}}")
