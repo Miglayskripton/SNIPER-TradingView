@@ -225,9 +225,9 @@ compWindow = 12
 recentAvgRange = ta.sma(span, compWindow)
 priorAvgRange = recentAvgRange[compWindow]
 recentSpan = ta.highest(high, compWindow) - ta.lowest(low, compWindow)
-priorSpan = ta.highest(high[compWindow], compWindow) - ta.lowest(low[compWindow], compWindow)
+priorCompressionSpan = ta.highest(high[compWindow], compWindow) - ta.lowest(low[compWindow], compWindow)
 compRangeRatio = priorAvgRange > 0 ? recentAvgRange / priorAvgRange : na
-compSpanRatio = priorSpan > 0 ? recentSpan / priorSpan : na
+compSpanRatio = priorCompressionSpan > 0 ? recentSpan / priorCompressionSpan : na
 overlapDensity = recentSpan > 0 ? recentAvgRange * compWindow / recentSpan : na
 compressionActive = not na(compRangeRatio) and not na(compSpanRatio) and not na(overlapDensity) and compRangeRatio <= 0.75 and compSpanRatio < 1 and overlapDensity >= 1.25
 compressionStrong = compressionActive and compRangeRatio <= 0.55
