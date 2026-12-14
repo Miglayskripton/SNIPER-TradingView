@@ -1,0 +1,101 @@
+//@version=6
+indicator("SNIPER LAB | REVERSAL", shorttitle="SNIPER REV", overlay=false, precision=1)
+
+// SNIPER LAB: экспериментальная модель признаков отказа от дальнейшего движения.
+// Ищет ложный выход за недавнюю границу и возврат цены внутрь диапазона,
+// а также выраженное отклонение цены от экстремума свечи.
+// Это оценка признаков возможного разворота, а не готовая торговая команда.
+// Не использует RSI, MACD, EMA, Bollinger или готовые формулы разворота.
+// Не меняет SNIPER V5.3 и тестируется отдельно.
+
+// 01. НАСТРОЙКИ
+const string g1 = "01. НАСТРОЙКИ"
+onlyM1 = input.bool(true, "Работать только на M1", group=g1)
+lookback = input.int(20, "Период поиска границ", minval=5, maxval=100, group=g1)
+memoryHold = input.float(0.48, "Удержание признака", minval=0.10, maxval=0.85, step=0.01, group=g1)
+counterResponse = input.float(0.22, "Реакция на встречный признак", minval=0.05, maxval=0.70, step=0.01, group=g1)
+signalLevel = input.float(25, "Порог признака разворота", minval=10, maxval=70, step=1, group=g1)
+strongLevel = input.float(55, "Порог выраженного признака", minval=25, maxval=95, step=1, group=g1)
+confirmedOnly = input.bool(true, "Фиксировать после закрытия свечи", group=g1)
+
+const string g2 = "02. ОТОБРАЖЕНИЕ"
+showPanel = input.bool(true, "Компактная панель", group=g2)
+showMarks = input.bool(true, "Отмечать новые признаки", group=g2)
+showLevels = input.bool(true, "Показывать пороги", group=g2)
+
+// 03. ПРЕДЫДУЩИЕ ГРАНИЦЫ
+// Текущая свеча исключена: сравниваем её только с уже известной историей.
+float priorHigh = ta.highest(high[1], lookback)
+float priorLow = ta.lowest(low[1], lookback)
+float candleRange = math.max(high - low, syminfo.mintick)
+float upperWick = high - math.max(open, close)
+float lowerWick = math.min(open, close) - low
+float upperRejection = math.max(0.0, math.min(1.0, upperWick / candleRange))
+float lowerRejection = math.max(0.0, math.min(1.0, lowerWick / candleRange))
+float closeLocation = math.max(-1.0, math.min(1.0, 2.0 * (close - low) / candleRange - 1.0))
+
+// 04. ПРИЗНАКИ НЕУДАВШЕГОСЯ ПРОДОЛЖЕНИЯ
+// Ложный выход учитывается только если свеча закрылась обратно за границей.
+// Размер выхода ограничен, чтобы единичный ценовой выброс не захватывал всю шкалу.
+bool failedBreakUp = not na(priorHigh) and high > priorHigh and close < priorHigh
+bool failedBreakDown = not na(priorLow) and low < priorLow and close > priorLow
+float upperOvershoot = failedBreakUp ? math.max(0.0, math.min(1.0, (high - priorHigh) / candleRange)) : 0.0
+float lowerOvershoot = failedBreakDown ? math.max(0.0, math.min(1.0, (priorLow - low) / candleRange)) : 0.0
+
+// Медвежьи признаки: верхний отказ, слабое закрытие и неудачный выход вверх.
+// Бычьи признаки: нижний отказ, сильное закрытие и неудачный выход вниз.
+float bearishEvidence = 0.38 * upperRejection + 0.22 * math.max(0.0, -closeLocation) + (failedBreakUp ? 0.28 + 0.12 * upperOvershoot : 0.0)
+float bullishEvidence = 0.38 * lowerRejection + 0.22 * math.max(0.0, closeLocation) + (failedBreakDown ? 0.28 + 0.12 * lowerOvershoot : 0.0)
+float rawReversal = math.max(-100.0, math.min(100.0, (bullishEvidence - bearishEvidence) * 100.0))
+
+// 05. ПАМЯТЬ ПРИЗНАКОВ
+// Память короче, чем у модулей импульса и давления:
+// признаки отказа от движения должны быстро терять актуальность.
+var float reversalMemory = 0.0
+float previousMemory = nz(reversalMemory[1], 0.0)
+bool sameSide = previousMemory == 0.0 or rawReversal * previousMemory >= 0.0
+float retention = sameSide ? memoryHold : counterResponse
+reversalMemory := previousMemory * retention + rawReversal * (1.0 - retention)
+float reversalValue = math.max(-100.0, math.min(100.0, reversalMemory))
+
+// 06. СОСТОЯНИЕ
+bool timeframeAllowed = not onlyM1 or (timeframe.isminutes and timeframe.multiplier == 1)
+bool barAllowed = not confirmedOnly or barstate.isconfirmed
+bool active = timeframeAllowed
+bool bullishReversal = active and barAllowed and reversalValue >= signalLevel
+bool bearishReversal = active and barAllowed and reversalValue <= -signalLevel
+bool strongBullish = bullishReversal and reversalValue >= strongLevel
+bool strongBearish = bearishReversal and reversalValue <= -strongLevel
+bool newBullish = bullishReversal and reversalValue[1] < signalLevel
+bool newBearish = bearishReversal and reversalValue[1] > -signalLevel
+
+string stateText = not timeframeAllowed ? "НУЖЕН M1" : strongBullish ? "ВЫРАЖЕННЫЙ ОТБОЙ ВВЕРХ" : strongBearish ? "ВЫРАЖЕННЫЙ ОТБОЙ ВНИЗ" : bullishReversal ? "ПРИЗНАК ОТБОЯ ВВЕРХ" : bearishReversal ? "ПРИЗНАК ОТБОЯ ВНИЗ" : "ЯВНОГО ОТБОЯ НЕТ"
+color stateColor = not timeframeAllowed ? color.gray : bullishReversal ? color.new(color.teal, 18) : bearishReversal ? color.new(color.orange, 18) : color.new(color.gray, 55)
+
+// 07. КОМПАКТНАЯ ВИЗУАЛИЗАЦИЯ
+color valueColor = reversalValue >= 0 ? color.new(color.aqua, 12) : color.new(color.orange, 12)
+plot(active ? reversalValue : na, "SNIPER REVERSAL — признаки отбоя", color=valueColor, style=plot.style_columns, linewidth=1)
+hline(0, "Нет перевеса", color=color.new(color.gray, 65))
+plot(showLevels ? signalLevel : na, "Порог отбоя вверх", color=color.new(color.aqua, 65), linewidth=1)
+plot(showLevels ? -signalLevel : na, "Порог отбоя вниз", color=color.new(color.orange, 65), linewidth=1)
+plot(showLevels ? strongLevel : na, "Выраженный отбой вверх", color=color.new(color.aqua, 35), linewidth=1)
+plot(showLevels ? -strongLevel : na, "Выраженный отбой вниз", color=color.new(color.orange, 35), linewidth=1)
+plot(reversalValue, "Значение REVERSAL", display=display.data_window)
+plot(bullishEvidence * 100.0, "Бычьи признаки", display=display.data_window)
+plot(bearishEvidence * 100.0, "Медвежьи признаки", display=display.data_window)
+
+plotshape(showMarks and newBullish, title="Новый признак отбоя вверх", style=shape.triangleup, location=location.bottom, color=color.aqua, size=size.tiny, text="ОТБ")
+plotshape(showMarks and newBearish, title="Новый признак отбоя вниз", style=shape.triangledown, location=location.top, color=color.orange, size=size.tiny, text="ОТБ")
+
+// Одна компактная ячейка вместо крупной таблицы.
+var table reversalTable = table.new(position.top_right, 1, 1, border_width=0)
+if barstate.islast
+    if showPanel
+        table.cell(reversalTable, 0, 0, stateText + "  " + str.tostring(reversalValue, "#.0"), text_color=color.white, bgcolor=stateColor, text_size=size.tiny)
+    else
+        table.clear(reversalTable, 0, 0, 0, 0)
+
+alertcondition(newBullish, "SNIPER REVERSAL: признак отбоя вверх", "SNIPER REVERSAL: появился признак отбоя вверх | {{ticker}}")
+alertcondition(newBearish, "SNIPER REVERSAL: признак отбоя вниз", "SNIPER REVERSAL: появился признак отбоя вниз | {{ticker}}")
+alertcondition(strongBullish, "SNIPER REVERSAL: выраженный отбой вверх", "SNIPER REVERSAL: выраженный признак отбоя вверх | {{ticker}}")
+alertcondition(strongBearish, "SNIPER REVERSAL: выраженный отбой вниз", "SNIPER REVERSAL: выраженный признак отбоя вниз | {{ticker}}")
