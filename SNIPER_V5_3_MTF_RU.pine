@@ -17,6 +17,8 @@ allowOverlap = input.bool(false, "Одновременные сделки", grou
 const string gp = "00. ПРОИЗВОДИТЕЛЬНОСТЬ"
 loadMode = input.string("Лёгкий", "Нагрузка", options=["Авто", "Лёгкий", "Стандартный", "Полный"], group=gp)
 historyDepth = input.int(500, "Глубина теста, свечей", options=[500,1000,2000,3000,5000], group=gp)
+testOffset = input.int(0, "Смещение теста, свечей", minval=0, maxval=50000, step=500, group=gp,
+     tooltip="0 — последние свечи; 500 — предыдущий участок; 1000 — ещё более старый участок. При включённом периоде по датам смещение не применяется.")
 standardScope = input.string("Экспирации", "Стандартный: сравнение", options=["Экспирации", "Режимы"], group=gp)
 const string gx = "10. НОВЫЙ АЛГОРИТМ И СРАВНЕНИЕ"
 algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4"], group=gx)
@@ -498,9 +500,10 @@ if barstate.isfirst
     for id = 0 to 39
         if f_testEnabled(id)
             array.push(enabledTests,id)
-var int firstTestBar = useDateFilter ? 200 : math.max(200,last_bar_index-historyDepth+1)
-inTestWindow = bar_index>=firstTestBar
-var int qSplitBar = firstTestBar + int(math.floor(math.max(1,last_bar_index-firstTestBar+1)*quantTrainPct/100.0))
+var int lastTestBar = useDateFilter ? last_bar_index : math.max(200,last_bar_index-testOffset)
+var int firstTestBar = useDateFilter ? 200 : math.max(200,lastTestBar-historyDepth+1)
+inTestWindow = bar_index>=firstTestBar and bar_index<=lastTestBar
+var int qSplitBar = firstTestBar + int(math.floor(math.max(1,lastTestBar-firstTestBar+1)*quantTrainPct/100.0))
 int qSplitTime = quantAutoSplit and useDateFilter ? startDate + int(math.floor((endDate-startDate)*quantTrainPct/100.0)) : quantSplit
 bool qOos = quantAutoSplit and not useDateFilter ? bar_index>=qSplitBar : time_close>=qSplitTime
 bool qCross = quantAutoSplit and not useDateFilter ? false : time_close<qSplitTime and time_close+expiration*60000>qSplitTime
@@ -1289,6 +1292,8 @@ if barstate.islast
                 else
                     r := f_row(r,"ОБУЧЕНИЕ / ПРОВЕРКА","НЕ ВКЛЮЧЕНО",baseText,fontSize)
                 r := f_row(r,"ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                if not useDateFilter
+                    r := f_row(r,"СМЕЩЕНИЕ ТЕСТА",str.tostring(testOffset)+" свечей",baseText,fontSize)
                 r := f_row(r,"ТИП ДАННЫХ","ВИРТУАЛЬНЫЙ ТЕСТ",accentColor,fontSize)
             else if panelPage=="Время"
                 r := f_row(r,"ВРЕМЯ СИГНАЛА",sessionTimezone,accentColor,headSize)
