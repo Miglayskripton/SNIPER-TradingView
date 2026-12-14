@@ -504,6 +504,8 @@ if barstate.isfirst
 var int lastTestBar = useDateFilter ? last_bar_index : math.max(200,last_bar_index-testOffset)
 var int firstTestBar = useDateFilter ? 200 : math.max(200,lastTestBar-historyDepth+1)
 inTestWindow = bar_index>=firstTestBar and bar_index<=lastTestBar
+int testWindowStartTime = ta.valuewhen(bar_index==firstTestBar,time_close,0)
+int testWindowEndTime = ta.valuewhen(bar_index==lastTestBar,time_close,0)
 var int qSplitBar = firstTestBar + int(math.floor(math.max(1,lastTestBar-firstTestBar+1)*quantTrainPct/100.0))
 int qSplitTime = quantAutoSplit and useDateFilter ? startDate + int(math.floor((endDate-startDate)*quantTrainPct/100.0)) : quantSplit
 bool qOos = quantAutoSplit and not useDateFilter ? bar_index>=qSplitBar : time_close>=qSplitTime
@@ -1309,6 +1311,8 @@ if barstate.islast
                 r := f_row(r,useDateFilter ? "ЗАКРЕПЛЁННЫЙ ПЕРИОД UTC" : "ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy HH:mm","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
                 if not useDateFilter
                     r := f_row(r,"СМЕЩЕНИЕ ТЕСТА",str.tostring(testOffset)+" свечей",baseText,fontSize)
+                    r := f_row(r,"НАЧАЛО ОКНА UTC",na(testWindowStartTime) ? "-" : str.format_time(testWindowStartTime,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
+                    r := f_row(r,"КОНЕЦ ОКНА UTC",na(testWindowEndTime) ? "-" : str.format_time(testWindowEndTime+expiration*60000,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
                 r := f_row(r,"ТИП ДАННЫХ","ВИРТУАЛЬНЫЙ ТЕСТ",accentColor,fontSize)
             else if panelPage=="Время"
                 r := f_row(r,"ВРЕМЯ СИГНАЛА",sessionTimezone,accentColor,headSize)
