@@ -40,9 +40,9 @@ f_direction_text(int direction) =>
     direction == 1 ? "ВВЕРХ" : direction == -1 ? "ВНИЗ" : "НЕЙТРАЛЬНО"
 
 f_module_cell(table target, int row, string moduleName, string result, string purpose, color resultColor) =>
-    table.cell(target, 0, row, moduleName, text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
-    table.cell(target, 1, row, result, text_color=resultColor, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
-    table.cell(target, 2, row, showInfoPurpose ? purpose : "", text_color=color.silver, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
+    table.cell(target, 0, row, moduleName, width=14, text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
+    table.cell(target, 1, row, result, width=16, text_color=resultColor, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
+    table.cell(target, 2, row, showInfoPurpose ? purpose : "", width=28, text_color=color.silver, text_size=infoTextSize, bgcolor=color.new(color.black, 10))
 
 // ─────────────────────────────────────────────────────────────
 // 01 MOMENTUM — импульс свечи и асимметричная память
@@ -365,27 +365,27 @@ if barstate.islast
 var table infoTable = table.new(position.bottom_right, 3, 6, border_width=0)
 if barstate.islast
     if showInfo
-        table.cell(infoTable, 0, 0, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
-        table.cell(infoTable, 1, 0, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
-        table.cell(infoTable, 2, 0, showInfoPurpose ? "ЧТО И ЗАЧЕМ" : "", text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
+        table.cell(infoTable, 0, 0, "МОДУЛЬ", width=14, text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
+        table.cell(infoTable, 1, 0, "СОСТОЯНИЕ", width=16, text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
+        table.cell(infoTable, 2, 0, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", width=28, text_color=color.white, text_size=infoTextSize, bgcolor=color.new(color.teal, 65))
         if infoPage == "1–5"
-            f_module_cell(infoTable, 1, "01 MOMENTUM", sMomentum, "Сила и устойчивость импульса", vMomentum == 1 ? color.lime : vMomentum == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 2, "02 PRESSURE", sPressure, "Перевес по геометрии свечи и активности", vPressure == 1 ? color.lime : vPressure == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 3, "03 VOLT", sVolt, "Сжатие или расширение диапазона", voltValue > 22 ? color.orange : voltValue < -22 ? color.aqua : color.silver)
-            f_module_cell(infoTable, 4, "04 REVERSAL", sReversal, "Ложный выход и признаки отбоя", vReversal == 1 ? color.lime : vReversal == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 5, "05 EXHAUSTION", sExhaustion, "Потеря эффективности текущего хода", exhaustionValue >= 35 ? color.orange : color.silver)
+            f_module_cell(infoTable, 1, "01 MOMENTUM", sMomentum, "Сила импульса", vMomentum == 1 ? color.lime : vMomentum == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 2, "02 PRESSURE", sPressure, "Давление сторон", vPressure == 1 ? color.lime : vPressure == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 3, "03 VOLT", sVolt, "Размах цены", voltValue > 22 ? color.orange : voltValue < -22 ? color.aqua : color.silver)
+            f_module_cell(infoTable, 4, "04 REVERSAL", sReversal, "Поиск разворота", vReversal == 1 ? color.lime : vReversal == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 5, "05 EXHAUSTION", sExhaustion, "Истощение хода", exhaustionValue >= 35 ? color.orange : color.silver)
         else if infoPage == "6–10"
-            f_module_cell(infoTable, 1, "06 STRUCTURE", sStructure, "Последовательность максимумов и минимумов", vStructure == 1 ? color.lime : vStructure == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 2, "07 LIQUIDITY", sLiquidity, "Пулы уровней и захват ликвидности", vLiquidity == 1 ? color.lime : vLiquidity == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 3, "08 DISPLACEMENT", sDisplacement, "Резкое направленное смещение цены", vDisplacement == 1 ? color.lime : vDisplacement == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 4, "09 COMPRESSION", sCompression, "Сжатие перед возможным расширением", compressionActive ? color.orange : color.silver)
-            f_module_cell(infoTable, 5, "10 EFFICIENCY", sEfficiency, "Прямолинейность и согласованность движения", vEfficiency == 1 ? color.lime : vEfficiency == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 1, "06 STRUCTURE", sStructure, "Структура цены", vStructure == 1 ? color.lime : vStructure == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 2, "07 LIQUIDITY", sLiquidity, "Захват уровней", vLiquidity == 1 ? color.lime : vLiquidity == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 3, "08 DISPLACEMENT", sDisplacement, "Сильный импульс", vDisplacement == 1 ? color.lime : vDisplacement == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 4, "09 COMPRESSION", sCompression, "Поиск сжатия", compressionActive ? color.orange : color.silver)
+            f_module_cell(infoTable, 5, "10 EFFICIENCY", sEfficiency, "Качество хода", vEfficiency == 1 ? color.lime : vEfficiency == -1 ? color.red : color.silver)
         else
-            f_module_cell(infoTable, 1, "11 REGIME", sRegime, "Тренд, боковик или режим волатильности", vRegime == 1 ? color.lime : vRegime == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 2, "12 MTF ALIGN", sMtf, "Согласование четырёх старших таймфреймов", vMtf == 1 ? color.lime : vMtf == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 3, "13 ANOMALY", sAnomaly, "Нетипичные свечи, диапазоны и скачки", anomalyActive ? color.orange : color.silver)
-            f_module_cell(infoTable, 4, "14 DISTANCE", sDistance, "Свободное пространство до ценовых зон", vDistance == 1 ? color.lime : vDistance == -1 ? color.red : color.silver)
-            f_module_cell(infoTable, 5, "15 CONSENSUS", decision + " · " + str.tostring(consensusScore, "#"), "Итог по согласованным направленным голосам", decisionColor)
+            f_module_cell(infoTable, 1, "11 REGIME", sRegime, "Режим рынка", vRegime == 1 ? color.lime : vRegime == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 2, "12 MTF ALIGN", sMtf, "Согласие таймфреймов", vMtf == 1 ? color.lime : vMtf == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 3, "13 ANOMALY", sAnomaly, "Поиск аномалий", anomalyActive ? color.orange : color.silver)
+            f_module_cell(infoTable, 4, "14 DISTANCE", sDistance, "Место до уровней", vDistance == 1 ? color.lime : vDistance == -1 ? color.red : color.silver)
+            f_module_cell(infoTable, 5, "15 CONSENSUS", decision + " · " + str.tostring(consensusScore, "#"), "Общий вывод моделей", decisionColor)
     else
         table.clear(infoTable, 0, 0, 2, 5)
 
