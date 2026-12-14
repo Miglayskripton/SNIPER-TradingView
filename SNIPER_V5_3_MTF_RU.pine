@@ -48,16 +48,16 @@ f_lang(string a, string b) => ru ? a : b
 // Три режима используют разные уровни отбора; адаптация параметров включена отдельно.
 selectedMode = (mode == "SNIPER M1 FAST" or mode == "БЫСТРЫЙ") ? 0 : mode == "СБАЛАНСИРОВАННЫЙ" ? 1 : 2
 
-// 02. Устройство
+// 02. Устройство и размер панели
 const string g2 = "02. ПРОФИЛЬ УСТРОЙСТВА"
-device = "Телефон"
-showDashboard = true
-customSizes = false
-customPanelSize = 9
-customHeaderSize = 10
-customSignalSize = 9
-customResultSize = 7
-panelLocation = "По профилю"
+device = input.string("Телефон", "Устройство", options=["Телефон", "Планшет", "Компьютер", "Свой"], group=g2)
+showDashboard = input.bool(true, "Показывать панель", group=g2)
+customSizes = input.bool(false, "Ручной размер", group=g2)
+customPanelSize = input.int(9, "Размер текста", minval=5, maxval=36, group=g2)
+customHeaderSize = input.int(10, "Размер заголовка", minval=5, maxval=36, group=g2)
+customSignalSize = input.int(9, "Размер вверх / вниз", minval=5, maxval=30, group=g2)
+customResultSize = input.int(7, "Размер побед / поражений", minval=5, maxval=30, group=g2)
+panelLocation = input.string("По профилю", "Положение панели", options=["По профилю", "Сверху справа", "Сверху слева", "Сверху по центру", "Справа по центру", "Слева по центру", "По центру", "Снизу справа", "Снизу слева", "Снизу по центру"], group=g2)
 phone = device == "Телефон"
 tablet = device == "Планшет"
 manualLayout = customSizes or device == "Свой"
@@ -194,8 +194,8 @@ f_visible(bool manual, bool mob, bool tab, bool pc) => customRows or device == "
 // 07. Дизайн
 const string g7 = "07. ДИЗАЙН И МЕТКИ"
 theme = input.string("Тёмная", "Тема", options=["Тёмная", "Светлая", "Чёрная"], group=g7)
-panelTransparency = 20
-borderWidth = 0
+panelTransparency = input.int(20, "Прозрачность панели", minval=0, maxval=100, group=g7)
+borderWidth = input.int(0, "Толщина границ панели", minval=0, maxval=4, group=g7)
 customBackground = color.rgb(20,25,35)
 customText = color.white
 buyColor = color.rgb(20,190,110)
