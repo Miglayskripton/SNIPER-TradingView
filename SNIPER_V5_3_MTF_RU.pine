@@ -17,9 +17,11 @@ allowOverlap = input.bool(false, "Одновременные сделки", grou
 const string gp = "00. ПРОИЗВОДИТЕЛЬНОСТЬ"
 loadMode = input.string("Лёгкий", "Нагрузка", options=["Авто", "Лёгкий", "Стандартный", "Полный"], group=gp)
 historyDepth = input.int(500, "Глубина теста, свечей", options=[500,1000,2000,3000,5000], group=gp)
+testOffset = input.int(0, "Смещение теста, свечей", minval=0, maxval=50000, step=500, group=gp,
+     tooltip="0 — последние свечи; 500 — предыдущий участок; 1000 — ещё более старый участок. При включённом периоде по датам смещение не применяется.")
 standardScope = input.string("Экспирации", "Стандартный: сравнение", options=["Экспирации", "Режимы"], group=gp)
 const string gx = "10. НОВЫЙ АЛГОРИТМ И СРАВНЕНИЕ"
-algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4"], group=gx)
+algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4", "V4.5"], group=gx)
 newTrend = input.bool(true, "Тренд 3.0", group=gx)
 newPull = input.bool(true, "Откат 3.0", group=gx)
 newReversal = input.bool(true, "Разворот 3.0", group=gx)
@@ -117,6 +119,9 @@ useTrend = input.bool(true, "Модуль тренда", group=g5)
 usePullback = input.bool(true, "Модуль отката", group=g5)
 useReversal = input.bool(true, "Модуль разворота", group=g5)
 useBreakout = input.bool(true, "Модуль пробоя", group=g5)
+useRetest = input.bool(true, "Повторный тест пробитого уровня", group=g5)
+retestBars = input.int(5, "Окно повторного теста, баров", minval=1, maxval=10, group=g5)
+retestToleranceATR = input.float(0.15, "Допуск касания уровня, ATR", minval=0.05, maxval=0.5, step=0.05, group=g5)
 useStructure = input.bool(true, "Структура рынка", group=g5)
 useLiquidity = input.bool(true, "Поиск ликвидности", group=g5)
 useMomentum = input.bool(true, "Модуль импульса", group=g5)
@@ -219,8 +224,11 @@ const string g8 = "08. СТАТИСТИКА И ПАМЯТЬ"
 showStats = input.bool(true, "Статистика", group=g8)
 payout = input.float(85, "Выплата, %", minval=1, maxval=100, group=g8)
 tieRefund = input.bool(true, "Возврат при ничьей", group=g8)
-dateFilterInput = input.bool(false, "Период теста", group=g8)
-useDateFilter = dateFilterInput or (panelPage=="Исследование сигналов" and quantFixed)
+dateFilterInput = input.bool(false, "Период теста", group=g8,
+     tooltip="Ограничивает тест выбранными датами UTC. Смещение по свечам не применяется.")
+replayTestInput = input.bool(false, "Тест через повтор свечей", group=g8,
+     tooltip="Включите перед запуском Bar Replay. Укажите начало и конец периода ниже. Отчёт будет накапливать результаты по мере движения повтора; учитываются только сигналы внутри выбранных дат.")
+useDateFilter = dateFilterInput or replayTestInput or (panelPage=="Исследование сигналов" and quantFixed)
 startDate = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Начало", group=g8)
 endDate = input.time(timestamp("31 Dec 2035 23:59 +0000"), "Конец", group=g8)
 memoryMonitor = input.bool(true, "Память: сбор в стандартном и полном режимах", group=g8)
@@ -442,6 +450,16 @@ float rb44 = newReversal ? (useReversal and revUp44 ? 40+f_pts(bullTrap,15)+f_pt
 float rs44 = newReversal ? (useReversal and revDown44 ? 40+f_pts(bearTrap,15)+f_pts(useRSI and bearRSIRev,15)+f_pts(useMomentum and bearAcceleration,15)+f_pts(rangeMarket,10)+f_pts(bearQuality,5) : 0.0) : revSell
 float bb44 = newBreakout ? (useBreakout and bullBreak and close-breakHigh>=atrSafe*0.08 and closePosition>=0.75 and bodyRatio>=0.50 ? 40+f_pts(useMomentum and bullMomentum,20)+f_pts(bullTrend,15)+f_pts(adx>adx[1],15)+f_pts(useMTF and bullVotes>=2,10) : 0.0) : breakBuy
 float bs44 = newBreakout ? (useBreakout and bearBreak and breakLow-close>=atrSafe*0.08 and closePosition<=0.25 and bodyRatio>=0.50 ? 40+f_pts(useMomentum and bearMomentum,20)+f_pts(bearTrend,15)+f_pts(adx>adx[1],15)+f_pts(useMTF and bearVotes>=2,10) : 0.0) : breakSell
+// V4.5: повторный тест уровня после подтверждённого пробоя. Сигнал только после закрытия свечи.
+int bullBreakAge = ta.barssince(bullBreak)
+int bearBreakAge = ta.barssince(bearBreak)
+float lastBullBreakLevel = ta.valuewhen(bullBreak, breakHigh, 0)
+float lastBearBreakLevel = ta.valuewhen(bearBreak, breakLow, 0)
+float retestTolerance = atrSafe * retestToleranceATR
+bool bullRetest = useRetest and useBreakout and not na(bullBreakAge) and bullBreakAge>=1 and bullBreakAge<=retestBars and not na(lastBullBreakLevel) and low<=lastBullBreakLevel+retestTolerance and low>=lastBullBreakLevel-retestTolerance*1.5 and close>lastBullBreakLevel and close>open and closePosition>=0.65
+bool bearRetest = useRetest and useBreakout and not na(bearBreakAge) and bearBreakAge>=1 and bearBreakAge<=retestBars and not na(lastBearBreakLevel) and high>=lastBearBreakLevel-retestTolerance and high<=lastBearBreakLevel+retestTolerance*1.5 and close<lastBearBreakLevel and close<open and closePosition<=0.35
+float retestBuyScore = bullRetest ? 45+f_pts(bullQuality,15)+f_pts(useMomentum and bullMomentum,15)+f_pts(bullTrend,10)+f_pts(useMTF and bullVotes>=2,10)+f_pts(adx>adx[1],5) : 0.0
+float retestSellScore = bearRetest ? 45+f_pts(bearQuality,15)+f_pts(useMomentum and bearMomentum,15)+f_pts(bearTrend,10)+f_pts(useMTF and bearVotes>=2,10)+f_pts(adx>adx[1],5) : 0.0
 if not useTrend
     tb44 := 0.0
     ts44 := 0.0
@@ -463,11 +481,15 @@ if newGrade
     rs44 *= (not useRSI or bearRSIRev) and (not useMomentum or bearAcceleration) ? 1.0 : 0.85
     bb44 *= (not useMomentum or bullMomentum) ? 1.0 : 0.85
     bs44 *= (not useMomentum or bearMomentum) ? 1.0 : 0.85
-newBullScore = math.max(math.max(tb44,pb44),math.max(rb44,bb44))
-newBearScore = math.max(math.max(ts44,ps44),math.max(rs44,bs44))
+float retestBuyAdjusted = retestBuyScore * (newRegime and rangeMarket ? 0.85 : 1.0) * (newGrade and (not useMomentum or bullMomentum) ? 1.0 : newGrade ? 0.85 : 1.0)
+float retestSellAdjusted = retestSellScore * (newRegime and rangeMarket ? 0.85 : 1.0) * (newGrade and (not useMomentum or bearMomentum) ? 1.0 : newGrade ? 0.85 : 1.0)
+float bb45 = algorithm=="V4.5" ? math.max(bb44,retestBuyAdjusted) : bb44
+float bs45 = algorithm=="V4.5" ? math.max(bs44,retestSellAdjusted) : bs44
+newBullScore = math.max(math.max(tb44,pb44),math.max(rb44,bb45))
+newBearScore = math.max(math.max(ts44,ps44),math.max(rs44,bs45))
 newBullEngine = newBullScore<=0 ? -1 : newBullScore==tb44 ? 0 : newBullScore==pb44 ? 1 : newBullScore==rb44 ? 2 : 3
 newBearEngine = newBearScore<=0 ? -1 : newBearScore==ts44 ? 0 : newBearScore==ps44 ? 1 : newBearScore==rs44 ? 2 : 3
-isNew = algorithm=="V4.4"
+isNew = algorithm!="V4.3"
 bullScore = isNew ? newBullScore : oldBullScore
 bearScore = isNew ? newBearScore : oldBearScore
 bullEngine = isNew ? newBullEngine : oldBullEngine
@@ -498,15 +520,29 @@ if barstate.isfirst
     for id = 0 to 39
         if f_testEnabled(id)
             array.push(enabledTests,id)
-var int firstTestBar = useDateFilter ? 200 : math.max(200,last_bar_index-historyDepth+1)
-inTestWindow = bar_index>=firstTestBar
-var int qSplitBar = firstTestBar + int(math.floor(math.max(1,last_bar_index-firstTestBar+1)*quantTrainPct/100.0))
+var int lastTestBar = useDateFilter ? last_bar_index : math.max(200,last_bar_index-testOffset)
+var int requestedFirstTestBar = useDateFilter ? 200 : lastTestBar-historyDepth+1
+var bool testWindowHistoryReady = useDateFilter or requestedFirstTestBar>=200
+var int firstTestBar = useDateFilter ? 200 : math.max(200,requestedFirstTestBar)
+int actualWindowBars = math.max(0,lastTestBar-firstTestBar+1)
+inTestWindow = bar_index>=firstTestBar and bar_index<=lastTestBar
+int testWindowStartTime = ta.valuewhen(bar_index==firstTestBar,time_close,0)
+int testWindowEndTime = ta.valuewhen(bar_index==lastTestBar,time_close,0)
+var int qSplitBar = firstTestBar + int(math.floor(math.max(1,lastTestBar-firstTestBar+1)*quantTrainPct/100.0))
 int qSplitTime = quantAutoSplit and useDateFilter ? startDate + int(math.floor((endDate-startDate)*quantTrainPct/100.0)) : quantSplit
 bool qOos = quantAutoSplit and not useDateFilter ? bar_index>=qSplitBar : time_close>=qSplitTime
 bool qCross = quantAutoSplit and not useDateFilter ? false : time_close<qSplitTime and time_close+expiration*60000>qSplitTime
 var int qObservedSplit = na
 var int actualStart = na
-if inTestWindow and (not useDateFilter or time_close>=startDate) and na(actualStart)
+var int dateWindowBars = 0
+var int dateWindowFirstTime = na
+var int dateWindowLastTime = na
+if useDateFilter and time_close>=startDate and time_close<=endDate
+    dateWindowBars += 1
+    if na(dateWindowFirstTime)
+        dateWindowFirstTime := time_close
+    dateWindowLastTime := time_close
+if inTestWindow and testWindowHistoryReady and (not useDateFilter or (time_close>=startDate and time_close<=endDate)) and na(actualStart)
     actualStart := time_close
 const int TESTS = 40
 const int GROUPS = 12
@@ -515,6 +551,7 @@ var array<int> losses = array.new_int(TESTS*GROUPS,0)
 var array<int> ties = array.new_int(TESTS*GROUPS,0)
 var array<int> pending = array.new_int(TESTS,0)
 var array<int> skipped = array.new_int(TESTS,0)
+var array<int> queuedTotal = array.new_int(TESTS,0)
 var array<int> lastSignal = array.new_int(TESTS,na)
 var array<int> winStreak = array.new_int(TESTS,0)
 var array<int> lossStreak = array.new_int(TESTS,0)
@@ -720,7 +757,7 @@ bool sellSignal = false
 bool mainMemoryBlock = false
 bool mainCandidate = false
 minuteCoverage = supportedTF and (timeframe.multiplier==1 or array.size(minuteTimes)>0)
-if inTestWindow and minuteCoverage and ready and barstate.isconfirmed and sessionAllowed and volAllowed
+if inTestWindow and testWindowHistoryReady and minuteCoverage and ready and barstate.isconfirmed and sessionAllowed and volAllowed
     int cachedKey = -1
     bool cachedAllowed = false
     for id in enabledTests
@@ -747,6 +784,7 @@ if inTestWindow and minuteCoverage and ready and barstate.isconfirmed and sessio
                     mainCandidate := true
                 if f_memAllowed(id,engine,direction)
                     array.push(queue,Trade.new(id,direction,time_close,time_close+e*60000,na,grade,engine))
+                    array.set(queuedTotal,id,array.get(queuedTotal,id)+1)
                     array.set(pending,id,array.get(pending,id)+1)
                     array.set(lastSignal,id,bar_index)
                     if id==selected
@@ -892,7 +930,7 @@ f_qreasonName(int n) =>
         14 => "ПАУЗА / ОЧЕРЕДЬ / ПАМЯТЬ / ПРОЧЕЕ"
         => "-"
 quantOn=panelPage=="Исследование сигналов" and runDeepResearch
-if quantOn and supportedTF and barstate.isconfirmed and inTestWindow
+if quantOn and supportedTF and barstate.isconfirmed and inTestWindow and testWindowHistoryReady
     if qOos and not qFrozen
         qObservedSplit:=time_close
         for k=0 to QN-1
@@ -1022,7 +1060,16 @@ winMain = f_w(selected,0)
 float pf = lossMain>0 ? winMain*payout/100.0/lossMain : na
 // Числовые показатели отчёта доступны в окне данных TradingView.
 // Они не рисуются поверх графика и не требуют оповещений.
+int queuedMain = array.get(queuedTotal,selected)
+int skippedMain = array.get(skipped,selected)
+int pendingMain = array.get(pending,selected)
+int auditDifference = queuedMain-nMain-skippedMain-pendingMain
+string auditStatus = auditDifference==0 ? "УЧЁТ СОШЁЛСЯ" : "РАСХОЖДЕНИЕ: "+str.tostring(auditDifference)
 plot(nMain, "ОТЧЁТ | Сделки", display=display.data_window)
+plot(queuedMain, "ОТЧЁТ | Создано сделок", display=display.data_window)
+plot(skippedMain, "ОТЧЁТ | Пропущено сделок", display=display.data_window)
+plot(pendingMain, "ОТЧЁТ | Ожидает результата", display=display.data_window)
+plot(auditDifference, "ОТЧЁТ | Сверка учёта (должно быть 0)", display=display.data_window)
 plot(winMain, "ОТЧЁТ | Победы", display=display.data_window)
 plot(lossMain, "ОТЧЁТ | Поражения", display=display.data_window)
 plot(f_d(selected,0), "ОТЧЁТ | Ничьи", display=display.data_window)
@@ -1062,6 +1109,8 @@ if not supportedTF
     status := "НУЖЕН МИНУТНЫЙ ТФ"
 else if not ready
     status := "ПРОГРЕВ"
+else if not testWindowHistoryReady
+    status := "НЕДОСТАТОЧНО ИСТОРИИ"
 else if not inTestWindow
     status := "ВНЕ ТЕСТА"
 else if not minuteCoverage
@@ -1264,6 +1313,9 @@ if barstate.islast
                 r := f_row(r,"СОСТОЯНИЕ РЫНКА",marketRegime,baseText,fontSize)
                 r := f_row(r,"СДЕЛКИ",str.tostring(nMain),baseText,fontSize)
                 r := f_row(r,"ПОБЕДЫ / ПОРАЖЕНИЯ / НИЧЬИ",str.tostring(winMain)+" / "+str.tostring(lossMain)+" / "+str.tostring(f_d(selected,0)),baseText,fontSize)
+                r := f_row(r,"СОЗДАНО / ЗАКРЫТО",str.tostring(queuedMain)+" / "+str.tostring(nMain),baseText,fontSize)
+                r := f_row(r,"ПРОПУЩЕНО / ОЖИДАЕТ",str.tostring(skippedMain)+" / "+str.tostring(pendingMain),baseText,fontSize)
+                r := f_row(r,"СВЕРКА УЧЁТА",auditStatus,auditDifference==0 ? buyColor : sellColor,fontSize)
                 r := f_row(r,"ДОЛЯ ПОБЕД",f_percent(wrMain),f_wrColor(wrMain),fontSize)
                 r := f_row(r,"БЕЗУБЫТОЧНЫЙ ПОРОГ",f_percent(breakEven),baseText,fontSize)
                 r := f_row(r,"ЧИСТЫЙ РЕЗУЛЬТАТ",str.tostring(profitMain,"0.00")+" ед.",f_profitColor(profitMain),fontSize)
@@ -1288,7 +1340,15 @@ if barstate.islast
                     r := f_row(r,"РЕЗУЛЬТАТ ПРОВЕРКИ",str.tostring(f_w(selected,11)*payout/100.0-f_l(selected,11),"0.00")+" ед.",baseText,fontSize)
                 else
                     r := f_row(r,"ОБУЧЕНИЕ / ПРОВЕРКА","НЕ ВКЛЮЧЕНО",baseText,fontSize)
-                r := f_row(r,"ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                r := f_row(r,useDateFilter ? "ПЕРИОД ТЕСТА UTC" : "ПЕРИОД ТЕСТА",useDateFilter ? (na(dateWindowFirstTime) ? "ОЖИДАНИЕ НАЧАЛА" : str.format_time(dateWindowFirstTime,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+(na(dateWindowLastTime) ? "-" : str.format_time(dateWindowLastTime,"dd.MM.yyyy HH:mm","Etc/UTC"))) : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                if useDateFilter
+                    r := f_row(r,"СВЕЧЕЙ ОБРАБОТАНО",str.tostring(dateWindowBars),baseText,fontSize)
+                    r := f_row(r,"ЗАДАННЫЕ ДАТЫ UTC",str.format_time(startDate,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
+                if not useDateFilter
+                    r := f_row(r,"СМЕЩЕНИЕ ТЕСТА",str.tostring(testOffset)+" свечей",baseText,fontSize)
+                    r := f_row(r,"ДОСТУПНО СВЕЧЕЙ",str.tostring(actualWindowBars)+" / "+str.tostring(historyDepth)+(testWindowHistoryReady ? "" : " — НЕДОСТАТОЧНО ИСТОРИИ"),testWindowHistoryReady ? baseText : color.red,fontSize)
+                    r := f_row(r,"НАЧАЛО ОКНА UTC",na(testWindowStartTime) ? "-" : str.format_time(testWindowStartTime,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
+                    r := f_row(r,"КОНЕЦ ОКНА UTC",na(testWindowEndTime) ? "-" : str.format_time(testWindowEndTime+expiration*60000,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
                 r := f_row(r,"ТИП ДАННЫХ","ВИРТУАЛЬНЫЙ ТЕСТ",accentColor,fontSize)
             else if panelPage=="Время"
                 r := f_row(r,"ВРЕМЯ СИГНАЛА",sessionTimezone,accentColor,headSize)
