@@ -502,7 +502,10 @@ if barstate.isfirst
         if f_testEnabled(id)
             array.push(enabledTests,id)
 var int lastTestBar = useDateFilter ? last_bar_index : math.max(200,last_bar_index-testOffset)
-var int firstTestBar = useDateFilter ? 200 : math.max(200,lastTestBar-historyDepth+1)
+var int requestedFirstTestBar = useDateFilter ? 200 : lastTestBar-historyDepth+1
+var bool testWindowHistoryReady = useDateFilter or requestedFirstTestBar>=200
+var int firstTestBar = useDateFilter ? 200 : math.max(200,requestedFirstTestBar)
+int actualWindowBars = math.max(0,lastTestBar-firstTestBar+1)
 inTestWindow = bar_index>=firstTestBar and bar_index<=lastTestBar
 int testWindowStartTime = ta.valuewhen(bar_index==firstTestBar,time_close,0)
 int testWindowEndTime = ta.valuewhen(bar_index==lastTestBar,time_close,0)
@@ -512,7 +515,7 @@ bool qOos = quantAutoSplit and not useDateFilter ? bar_index>=qSplitBar : time_c
 bool qCross = quantAutoSplit and not useDateFilter ? false : time_close<qSplitTime and time_close+expiration*60000>qSplitTime
 var int qObservedSplit = na
 var int actualStart = na
-if inTestWindow and (not useDateFilter or time_close>=startDate) and na(actualStart)
+if inTestWindow and testWindowHistoryReady and (not useDateFilter or time_close>=startDate) and na(actualStart)
     actualStart := time_close
 const int TESTS = 40
 const int GROUPS = 12
@@ -727,7 +730,7 @@ bool sellSignal = false
 bool mainMemoryBlock = false
 bool mainCandidate = false
 minuteCoverage = supportedTF and (timeframe.multiplier==1 or array.size(minuteTimes)>0)
-if inTestWindow and minuteCoverage and ready and barstate.isconfirmed and sessionAllowed and volAllowed
+if inTestWindow and testWindowHistoryReady and minuteCoverage and ready and barstate.isconfirmed and sessionAllowed and volAllowed
     int cachedKey = -1
     bool cachedAllowed = false
     for id in enabledTests
@@ -900,7 +903,7 @@ f_qreasonName(int n) =>
         14 => "ПАУЗА / ОЧЕРЕДЬ / ПАМЯТЬ / ПРОЧЕЕ"
         => "-"
 quantOn=panelPage=="Исследование сигналов" and runDeepResearch
-if quantOn and supportedTF and barstate.isconfirmed and inTestWindow
+if quantOn and supportedTF and barstate.isconfirmed and inTestWindow and testWindowHistoryReady
     if qOos and not qFrozen
         qObservedSplit:=time_close
         for k=0 to QN-1
@@ -1079,6 +1082,8 @@ if not supportedTF
     status := "НУЖЕН МИНУТНЫЙ ТФ"
 else if not ready
     status := "ПРОГРЕВ"
+else if not testWindowHistoryReady
+    status := "НЕДОСТАТОЧНО ИСТОРИИ"
 else if not inTestWindow
     status := "ВНЕ ТЕСТА"
 else if not minuteCoverage
@@ -1311,6 +1316,7 @@ if barstate.islast
                 r := f_row(r,useDateFilter ? "ЗАКРЕПЛЁННЫЙ ПЕРИОД UTC" : "ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy HH:mm","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
                 if not useDateFilter
                     r := f_row(r,"СМЕЩЕНИЕ ТЕСТА",str.tostring(testOffset)+" свечей",baseText,fontSize)
+                    r := f_row(r,"ДОСТУПНО СВЕЧЕЙ",str.tostring(actualWindowBars)+" / "+str.tostring(historyDepth)+(testWindowHistoryReady ? "" : " — НЕДОСТАТОЧНО ИСТОРИИ"),testWindowHistoryReady ? baseText : color.red,fontSize)
                     r := f_row(r,"НАЧАЛО ОКНА UTC",na(testWindowStartTime) ? "-" : str.format_time(testWindowStartTime,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
                     r := f_row(r,"КОНЕЦ ОКНА UTC",na(testWindowEndTime) ? "-" : str.format_time(testWindowEndTime+expiration*60000,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
                 r := f_row(r,"ТИП ДАННЫХ","ВИРТУАЛЬНЫЙ ТЕСТ",accentColor,fontSize)
