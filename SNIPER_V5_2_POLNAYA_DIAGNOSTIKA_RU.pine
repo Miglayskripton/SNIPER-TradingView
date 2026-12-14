@@ -1306,6 +1306,6 @@ sellAlert = alertsEnabled and alertSell and sellSignal and f_alertGrade(bearGrad
 alertcondition(buyAlert,title="СНАЙПЕР ВВЕРХ",message="SNIPER V5.2 | ВВЕРХ | {{ticker}}")
 alertcondition(sellAlert,title="СНАЙПЕР ВНИЗ",message="SNIPER V5.2 | ВНИЗ | {{ticker}}")
 if buyAlert
-    alert("СНАЙПЕР V5.1 | ВВЕРХ | "+syminfo.ticker+" | "+f_gradeText(bullGrade)+" | "+str.tostring(bullScore,"0.0")+" | "+f_engineText(bullEngine)+" | "+str.tostring(expiration)+" мин",alert.freq_once_per_bar_close)
+    alert("СНАЙПЕР V5.2 | ВВЕРХ | "+syminfo.ticker+" | "+f_gradeText(bullGrade)+" | "+str.tostring(bullScore,"0.0")+" | "+f_engineText(bullEngine)+" | "+str.tostring(expiration)+" мин",alert.freq_once_per_bar_close)
 if sellAlert
-    alert("СНАЙПЕР V5.1 | ВНИЗ | "+syminfo.ticker+" | "+f_gradeText(bearGrade)+" | "+str.tostring(bearScore,"0.0")+" | "+f_engineText(bearEngine)+" | "+str.tostring(expiration)+" мин",alert.freq_once_per_bar_close)
+    alert("СНАЙПЕР V5.2 | ВНИЗ | "+syminfo.ticker+" | "+f_gradeText(bearGrade)+" | "+str.tostring(bearScore,"0.0")+" | "+f_engineText(bearEngine)+" | "+str.tostring(expiration)+" мин",alert.freq_once_per_bar_close)
