@@ -1,0 +1,1342 @@
+//@version=6
+indicator("SNIPER V5.3 | МУЛЬТИТАЙМФРЕЙМЫ", shorttitle="SNIPER V5.3", overlay=true, max_labels_count=500, max_lines_count=20)
+
+// SNIPER V5.3: адаптивная оценка волатильности и рыночного режима для разных инструментов.
+// Это индикатор сигналов и статистики, не автоторговля.
+// Оптимизация для мобильного TradingView: по умолчанию отчёт, лёгкая нагрузка, 500 свечей; 8 исследовательских потоков выключены.
+// 01. Основные настройки
+const string g1 = "01. ОСНОВНЫЕ НАСТРОЙКИ"
+mode = input.string("БЫСТРЫЙ", "Режим торговли", options=["БЫСТРЫЙ", "СБАЛАНСИРОВАННЫЙ", "СТРОГИЙ"], group=g1,
+     tooltip="БЫСТРЫЙ: больше возможностей, мягче подтверждение. СБАЛАНСИРОВАННЫЙ: средний отбор. СТРОГИЙ: максимальное подтверждение. Режимы не гарантируют прибыль.")
+expiration = input.int(1, "Экспирация, минут", minval=1, maxval=5, group=g1)
+cooldown = input.int(2, "Пауза, баров", minval=0, maxval=100, group=g1)
+smartCooldown = input.bool(true, "Адаптивная пауза", group=g1)
+allowBuy = input.bool(true, "Разрешить вверх", group=g1)
+allowSell = input.bool(true, "Разрешить вниз", group=g1)
+allowOverlap = input.bool(false, "Одновременные сделки", group=g1)
+const string gp = "00. ПРОИЗВОДИТЕЛЬНОСТЬ"
+loadMode = input.string("Лёгкий", "Нагрузка", options=["Авто", "Лёгкий", "Стандартный", "Полный"], group=gp)
+historyDepth = input.int(500, "Глубина теста, свечей", options=[500,1000,2000,3000,5000], group=gp)
+standardScope = input.string("Экспирации", "Стандартный: сравнение", options=["Экспирации", "Режимы"], group=gp)
+const string gx = "10. НОВЫЙ АЛГОРИТМ И СРАВНЕНИЕ"
+algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4"], group=gx)
+newTrend = input.bool(true, "Тренд 3.0", group=gx)
+newPull = input.bool(true, "Откат 3.0", group=gx)
+newReversal = input.bool(true, "Разворот 3.0", group=gx)
+newBreakout = input.bool(true, "Защита от ложных пробоев", group=gx)
+newGrade = input.bool(true, "Оценка классов 5.0", group=gx)
+newRegime = input.bool(true, "Состояние рынка 2.0", group=gx)
+newEntry = input.bool(true, "Защита входа", group=gx)
+newMemory = input.bool(true, "Память 3.0: отдельно вверх и вниз", group=gx)
+entryATR = input.float(1.25, "Вход: максимум от ЭМА9 в АТР", minval=0.1, step=0.05, group=gx)
+useSplit = input.bool(false, "Разделить историю на обучение и проверку", group=gx)
+splitDate = input.time(timestamp("01 Dec 2026 12:00 +0000"), "Начало проверки (UTC)", group=gx)
+// 11. Исследование служит только диагностике и не меняет сигналы графика.
+const string gq = "11. ИССЛЕДОВАНИЕ СИГНАЛОВ"
+quantView = input.string("Сценарии", "Раздел исследования", options=["Сценарии", "Контекст", "Классы", "Обучение и проверка", "Направления", "Причины отказа", "Статистические классы"], group=gq)
+quantAutoSplit = input.bool(true, "Автоматическое разделение", group=gq)
+quantTrainPct = input.int(70, "Доля обучения, %", minval=50, maxval=85, group=gq)
+quantMin = input.int(50, "Минимум решающих исходов", minval=10, maxval=500, group=gq)
+quantSplit = input.time(timestamp("01 Dec 2026 12:00 +0000"), "Исследование: начало проверки (UTC)", group=gq)
+quantFixed = input.bool(false, "Исследование: фиксированный период (даты раздела 08)", group=gq)
+runDeepResearch = input.bool(false, "Запускать 8 потоков глубокого исследования (нагружает график)", group=gq)
+ru = true
+f_lang(string a, string b) => ru ? a : b
+// Три режима используют разные уровни отбора; адаптация параметров включена отдельно.
+selectedMode = mode == "БЫСТРЫЙ" ? 0 : mode == "СБАЛАНСИРОВАННЫЙ" ? 1 : 2
+
+// 02. Устройство
+const string g2 = "02. ПРОФИЛЬ УСТРОЙСТВА"
+device = input.string("Телефон", "Устройство", options=["Телефон", "Планшет", "Компьютер", "Свой"], group=g2)
+showDashboard = input.bool(true, "Панель", group=g2)
+customSizes = input.bool(false, "Ручной размер", group=g2)
+customPanelSize = input.int(9, "Размер текста", minval=5, maxval=36, group=g2)
+customHeaderSize = input.int(10, "Размер заголовка", minval=5, maxval=36, group=g2)
+customSignalSize = input.int(9, "Размер вверх / вниз", minval=5, maxval=30, group=g2)
+customResultSize = input.int(7, "Размер побед / поражений", minval=5, maxval=30, group=g2)
+panelLocation = input.string("По профилю", "Положение", options=["По профилю", "Сверху справа", "Сверху слева", "Сверху по центру", "Справа по центру", "Слева по центру", "По центру", "Снизу справа", "Снизу слева", "Снизу по центру"], group=g2)
+phone = device == "Телефон"
+tablet = device == "Планшет"
+manualLayout = customSizes or device == "Свой"
+fontSize = manualLayout ? customPanelSize : phone ? 7 : tablet ? 10 : 12
+headSize = manualLayout ? customHeaderSize : phone ? 8 : tablet ? 11 : 14
+signalSize = manualLayout ? customSignalSize : phone ? 8 : tablet ? 10 : 12
+resultSize = manualLayout ? customResultSize : phone ? 6 : tablet ? 8 : 10
+
+// 03. Классы
+const string g3 = "03. КЛАССЫ СИГНАЛОВ"
+thresholdA = input.int(80, "Порог A", minval=1, maxval=100, group=g3)
+thresholdB = input.int(65, "Порог B", minval=1, maxval=100, group=g3)
+thresholdC = input.int(50, "Порог C", minval=1, maxval=100, group=g3)
+enableA = input.bool(true, "Класс A", group=g3)
+enableB = input.bool(true, "Класс B", group=g3)
+enableC = input.bool(true, "Класс C", group=g3)
+minDifference = input.int(10, "Перевес вверх / вниз", minval=1, maxval=100, group=g3)
+f_grade(float s) => s >= thresholdA ? 3 : s >= thresholdB ? 2 : s >= thresholdC ? 1 : 0
+f_gradeText(int g) => g == 3 ? "A" : g == 2 ? "B" : g == 1 ? "C" : "-"
+f_modeText(int m) => m == 0 ? "БЫСТРЫЙ" : m == 1 ? "СБАЛАНСИРОВАННЫЙ" : "СТРОГИЙ"
+f_engineText(int e) => e == 0 ? "ТРЕНД" : e == 1 ? "ОТКАТ" : e == 2 ? "РАЗВОРОТ" : e == 3 ? "ПРОБОЙ" : "-"
+
+// 04. Фильтры
+const string g4 = "04. ТОРГОВЫЕ ФИЛЬТРЫ"
+useMTF = input.bool(true, "Таймфреймы", group=g4)
+useADX = input.bool(true, "ADX", group=g4)
+adxMinimum = input.float(12, "ADX минимум", minval=1, group=g4)
+adxTrend = input.float(20, "ADX тренд", minval=1, group=g4)
+useVolatility = input.bool(true, "Волатильность", group=g4)
+minVolatility = input.float(0.55, "ATR минимум", minval=0.1, group=g4)
+maxVolatility = input.float(2.0, "ATR максимум", minval=0.1, group=g4)
+useImpulse = input.bool(true, "Защита от импульсов", group=g4)
+impulseATR = input.float(1.5, "Импульс в ATR", minval=0.1, group=g4)
+impulseBars = input.int(2, "Пауза после импульса", minval=0, maxval=20, group=g4)
+useChop = input.bool(true, "Защита от боковика", group=g4)
+chopLength = input.int(14, "Период CHOP", minval=2, maxval=200, group=g4)
+chopLimit = input.float(65, "Максимум CHOP", minval=1, maxval=100, group=g4)
+useNoise = input.bool(true, "Качество свечи", group=g4)
+minimumBody = input.float(0.20, "Минимум тела", minval=0, maxval=1, group=g4)
+useOverextension = input.bool(true, "Защита от позднего входа", group=g4)
+maxDistance = input.float(2.0, "Удаление от EMA в ATR", minval=0.1, group=g4)
+useSession = input.bool(false, "Фильтр сессии", group=g4)
+tradeSession = input.session("0700-2100", "Сессия", group=g4)
+sessionTimezone = input.string("Etc/UTC", "Часовой пояс", options=["Etc/UTC", "Europe/London", "Europe/Berlin", "Europe/Moscow", "America/New_York", "Asia/Tokyo"], group=g4)
+adaptiveTF = input.bool(false, "Адаптация к таймфрейму (эксперимент)", group=g4)
+adaptiveInstrument = input.bool(true, "Автоподстройка под инструмент", group=g4,
+     tooltip="Подстраивает границы волатильности и определение тренда по недавней истории текущего инструмента.")
+adaptiveLookback = input.int(200, "Окно адаптации, свечей", minval=80, maxval=1000, group=g4)
+scenarioFilters = input.bool(false, "Раздельные фильтры сценариев (эксперимент)", group=g4)
+useFalseProtection = input.bool(true, "Защита от ложных сигналов", group=g4)
+maxCandleATR = input.float(2.2, "Максимум диапазона свечи в ATR", minval=0.1, step=0.1, group=g4)
+maxOppositeWick = input.float(0.40, "Максимум противоположной тени", minval=0, maxval=1, step=0.05, group=g4)
+useSmartEntry = input.bool(true, "Умный вход 2.0", group=g4)
+minBodyATR = input.float(0.12, "Минимум тела в ATR", minval=0, step=0.02, group=g4)
+
+// 05. Модули
+const string g5 = "05. ТОРГОВЫЕ МОДУЛИ"
+gradeV43 = input.bool(false, "Оценка классов 4.0 (эксперимент)", group=g5)
+useTrend = input.bool(true, "Модуль тренда", group=g5)
+usePullback = input.bool(true, "Модуль отката", group=g5)
+useReversal = input.bool(true, "Модуль разворота", group=g5)
+useBreakout = input.bool(true, "Модуль пробоя", group=g5)
+useStructure = input.bool(true, "Структура рынка", group=g5)
+useLiquidity = input.bool(true, "Поиск ликвидности", group=g5)
+useMomentum = input.bool(true, "Модуль импульса", group=g5)
+useTrap = input.bool(true, "Поиск ловушек", group=g5)
+useRSI = input.bool(true, "Модуль относительной силы (RSI)", group=g5)
+useRegime = input.bool(true, "Адаптация к состоянию рынка", group=g5)
+pivotLength = input.int(3, "Глубина структуры", minval=2, maxval=20, group=g5)
+liquidityLength = input.int(10, "Период ликвидности", minval=3, maxval=100, group=g5)
+breakoutLength = input.int(12, "Период пробоя", minval=3, maxval=100, group=g5)
+pullbackATR = input.float(0.35, "Допуск отката ATR", minval=0, step=0.05, group=g5)
+
+// 06. Панель
+// Страница «Отчёт» показывает статистику прямо на графике и не использует оповещения.
+const string g6 = "06. ПОКАЗАТЕЛИ ПАНЕЛИ"
+panelPage = input.string("Отчёт", "Страница панели", options=["Основная", "Отчёт", "Время", "Режимы", "Экспирации", "Сценарии", "Память", "Все 20 тестов", "Сравнение версий", "Исследование сигналов"], group=g6)
+fullPageMode = input.string("A+B+C", "Все тесты: режим для страницы", options=["A+B+C","A+B","Строгий A+B","Только A"], group=g6)
+customRows = input.bool(false, "Ручной выбор показателей", group=g6)
+rowHeader = input.bool(true, "Заголовок", group=g6)
+rowMode = input.bool(true, "Режим", group=g6)
+rowExpiration = input.bool(false, "Экспирация", group=g6)
+rowStatus = input.bool(true, "Статус", group=g6)
+rowMarket = input.bool(false, "Рынок", group=g6)
+rowScenario = input.bool(false, "Сценарий", group=g6)
+rowScores = input.bool(true, "Баллы вверх / вниз", group=g6)
+rowBuyScore = input.bool(false, "Баллы вверх отдельно", group=g6)
+rowSellScore = input.bool(false, "Баллы вниз отдельно", group=g6)
+rowGrades = input.bool(false, "Классы вверх / вниз", group=g6)
+rowMTF = input.bool(false, "Таймфреймы", group=g6)
+rowM1 = input.bool(true, "M1", group=g6)
+rowM5 = input.bool(true, "M5", group=g6)
+rowM15 = input.bool(true, "M15", group=g6)
+rowM30 = input.bool(true, "M30", group=g6)
+rowH1 = input.bool(true, "H1", group=g6)
+rowH4 = input.bool(true, "H4", group=g6)
+rowD1 = input.bool(true, "D1", group=g6)
+rowADX = input.bool(false, "ADX", group=g6)
+rowCHOP = input.bool(false, "Боковик (CHOP)", group=g6)
+rowATR = input.bool(false, "Волатильность", group=g6)
+rowRSI = input.bool(false, "RSI", group=g6)
+rowSession = input.bool(false, "Сессия", group=g6)
+rowTrades = input.bool(true, "Сделки", group=g6)
+rowWLD = input.bool(true, "П/ПР/Н", group=g6)
+rowWins = input.bool(false, "Победы", group=g6)
+rowLosses = input.bool(false, "Поражения", group=g6)
+rowTies = input.bool(false, "Ничьи", group=g6)
+rowWinRate = input.bool(true, "Доля побед", group=g6)
+rowBuyWR = input.bool(false, "ПОБЕДЫ ВВЕРХ", group=g6)
+rowSellWR = input.bool(false, "ПОБЕДЫ ВНИЗ", group=g6)
+rowA = input.bool(false, "Класс A", group=g6)
+rowB = input.bool(false, "Класс B", group=g6)
+rowC = input.bool(false, "Класс C", group=g6)
+rowTrendWR = input.bool(false, "Доля побед: тренд", group=g6)
+rowPullbackWR = input.bool(false, "Доля побед: откат", group=g6)
+rowReversalWR = input.bool(false, "Доля побед: разворот", group=g6)
+rowBreakoutWR = input.bool(false, "Доля побед: пробой", group=g6)
+rowProfit = input.bool(true, "Чистый результат", group=g6)
+rowBE = input.bool(false, "Безубыточная доля побед", group=g6)
+rowExpectancy = input.bool(false, "Средний результат на сделку", group=g6)
+rowDrawdown = input.bool(false, "Максимальная просадка", group=g6)
+rowStreaks = input.bool(false, "Серии побед/поражений", group=g6)
+rowPF = input.bool(false, "Коэффициент прибыли", group=g6)
+rowQueue = input.bool(false, "Очередь / пропуски", group=g6)
+rowCooldown = input.bool(false, "Пауза", group=g6)
+rowTimer = input.bool(true, "Таймер", group=g6)
+rowEntry = input.bool(false, "Цена входа", group=g6)
+rowMemory = input.bool(false, "Память рынка", group=g6)
+rowResearch = input.bool(false, "Исследование экспираций", group=g6)
+f_visible(bool manual, bool mob, bool tab, bool pc) => customRows or device == "Свой" ? manual : phone ? mob : tablet ? tab : pc
+
+// 07. Дизайн
+const string g7 = "07. ДИЗАЙН И МЕТКИ"
+theme = input.string("Тёмная", "Тема", options=["Тёмная", "Светлая", "Чёрная", "Своя"], group=g7)
+panelTransparency = input.int(20, "Прозрачность", minval=0, maxval=100, group=g7)
+borderWidth = input.int(0, "Границы", minval=0, maxval=4, group=g7)
+customBackground = input.color(color.rgb(20,25,35), "Фон", group=g7)
+customText = input.color(color.white, "Текст", group=g7)
+buyColor = input.color(color.rgb(20,190,110), "ВВЕРХ", group=g7)
+sellColor = input.color(color.rgb(220,60,65), "ВНИЗ", group=g7)
+accentColor = input.color(color.rgb(70,190,220), "Акцент", group=g7)
+signalTextColor = input.color(color.white, "Текст меток", group=g7)
+showSignals = input.bool(true, "Сигналы", group=g7)
+showSignalGrade = input.bool(true, "Класс на метках", group=g7)
+showSignalScore = input.bool(false, "Баллы на метках", group=g7)
+showSignalScenario = input.bool(false, "Сценарий на метках", group=g7)
+showResults = input.bool(false, "Победа / поражение", group=g7)
+showEntryLine = input.bool(true, "Линия входа последней сделки", group=g7)
+entryWidth = input.int(1, "Толщина линии входа", minval=1, maxval=5, group=g7)
+showEMAs = input.bool(false, "Показывать EMA", group=g7)
+showEMA9 = input.bool(true, "EMA 9", group=g7)
+showEMA20 = input.bool(true, "EMA 20", group=g7)
+showEMA50 = input.bool(true, "EMA 50", group=g7)
+showEMA200 = input.bool(false, "EMA 200", group=g7)
+emaWidth = input.int(1, "Толщина EMA", minval=1, maxval=5, group=g7)
+labelHistory = input.int(150, "Лимит меток", minval=10, maxval=450, group=g7)
+baseBackground = theme == "Своя" ? customBackground : theme == "Светлая" ? color.rgb(242,245,250) : theme == "Чёрная" ? color.black : color.rgb(18,23,32)
+baseText = theme == "Своя" ? customText : theme == "Светлая" ? color.rgb(35,40,50) : color.rgb(220,225,235)
+
+// 08. Статистика
+const string g8 = "08. СТАТИСТИКА И ПАМЯТЬ"
+showStats = input.bool(true, "Статистика", group=g8)
+payout = input.float(85, "Выплата, %", minval=1, maxval=100, group=g8)
+tieRefund = input.bool(true, "Возврат при ничьей", group=g8)
+dateFilterInput = input.bool(false, "Период теста", group=g8)
+useDateFilter = dateFilterInput or (panelPage=="Исследование сигналов" and quantFixed)
+startDate = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Начало", group=g8)
+endDate = input.time(timestamp("31 Dec 2035 23:59 +0000"), "Конец", group=g8)
+memoryMonitor = input.bool(true, "Память: сбор в стандартном и полном режимах", group=g8)
+useMemory = input.bool(false, "Память: блокировать слабые сценарии", group=g8)
+memoryLength = input.int(50, "Память: последние сделки на сценарий", minval=10, maxval=300, group=g8)
+memoryMinimum = input.int(20, "Память: минимум сделок без ничьих", minval=5, maxval=300, group=g8)
+memoryFloor = input.float(45, "Память: минимум побед, %", minval=0, maxval=100, group=g8)
+memoryRecovery = input.int(2, "Память: допуск каждого N-го отклонённого сигнала", minval=2, maxval=20, group=g8)
+
+// 09. Уведомления
+const string g9 = "09. УВЕДОМЛЕНИЯ"
+alertsEnabled = input.bool(false, "Уведомления", group=g9)
+alertBuy = input.bool(true, "ВВЕРХ", group=g9)
+alertSell = input.bool(true, "ВНИЗ", group=g9)
+alertA = input.bool(true, "Класс A", group=g9)
+alertB = input.bool(true, "Класс B", group=g9)
+alertC = input.bool(true, "Класс C", group=g9)
+f_alertGrade(int g) => g == 3 ? alertA : g == 2 ? alertB : alertC
+
+if barstate.isfirst
+    if thresholdA <= thresholdB or thresholdB <= thresholdC
+        runtime.error("Пороги: A > B > C")
+    if minVolatility >= maxVolatility or adxMinimum > adxTrend
+        runtime.error("Проверьте границы фильтров")
+    if useDateFilter and startDate >= endDate
+        runtime.error("Проверьте даты")
+    if useSplit and useDateFilter and (splitDate<=startDate or splitDate>=endDate)
+        runtime.error("Начало проверки должно быть внутри периода")
+    if panelPage=="Исследование сигналов" and useDateFilter and not quantAutoSplit and (quantSplit<=startDate or quantSplit>=endDate)
+        runtime.error("Начало проверки должно быть внутри периода")
+    if memoryMinimum > memoryLength
+        runtime.error("Память: минимум не должен превышать длину окна")
+
+// 10. Рыночные данные
+supportedTF = timeframe.isminutes and chart.is_standard
+chartSeconds = timeframe.in_seconds()
+ema9 = ta.ema(close,9)
+ema20 = ta.ema(close,20)
+ema50 = ta.ema(close,50)
+ema200 = ta.ema(close,200)
+rsi = ta.rsi(close,14)
+[macdLine,macdSignal,macdHist] = ta.macd(close,12,26,9)
+[plusDI,minusDI,adx] = ta.dmi(14,14)
+atr = ta.atr(14)
+atrAverage = ta.sma(atr,50)
+atrSafe = math.max(atr,syminfo.mintick)
+roc = ta.roc(close,5)
+candleRange = math.max(high-low,syminfo.mintick)
+bodySize = math.abs(close-open)
+bodyRatio = bodySize/candleRange
+upperWick = high-math.max(open,close)
+lowerWick = math.min(open,close)-low
+closePosition = (close-low)/candleRange
+volatilityRatio = atr/math.max(atrAverage,syminfo.mintick)
+// Динамические границы рассчитываются по истории текущего инструмента.
+// Ограничители не дают адаптации стать чрезмерно мягкой или чрезмерно жёсткой.
+volatilityLowAdaptive = math.max(0.40, nz(ta.percentile_nearest_rank(volatilityRatio,adaptiveLookback,10),minVolatility))
+volatilityHighAdaptive = math.min(2.80, math.max(1.35,nz(ta.percentile_nearest_rank(volatilityRatio,adaptiveLookback,95),maxVolatility)))
+adxTrendAdaptive = math.min(28.0,math.max(14.0,nz(ta.percentile_nearest_rank(adx,adaptiveLookback,60),adxTrend)))
+adxMinimumAdaptive = math.min(adxTrendAdaptive-1.0,math.max(8.0,nz(ta.percentile_nearest_rank(adx,adaptiveLookback,30),adxMinimum)))
+bullCandle = close > open
+bearCandle = close < open
+effectiveAdxTrend = adaptiveInstrument ? adxTrendAdaptive : adxTrend
+effectiveAdxMinimum = adaptiveInstrument ? adxMinimumAdaptive : adxMinimum
+trendingMarket = adx >= effectiveAdxTrend and math.abs(ema20-ema50)/atrSafe >= 0.25
+rangeMarket = adx < effectiveAdxTrend
+volatileMarket = volatilityRatio > (adaptiveInstrument ? volatilityHighAdaptive : maxVolatility)
+marketRegime = volatileMarket ? "ВЫСОКАЯ ВОЛАТ." : trendingMarket ? "ТРЕНД" : rangeMarket ? "БОКОВИК" : "ПЕРЕХОД"
+bullTrend = ema20 > ema50 and close > ema20
+bearTrend = ema20 < ema50 and close < ema20
+bullStrong = bullTrend and ema9 > ema20 and ema20 > ema20[1]
+bearStrong = bearTrend and ema9 < ema20 and ema20 < ema20[1]
+trSum = math.sum(ta.tr(true),chopLength)
+chopRange = math.max(ta.highest(high,chopLength)-ta.lowest(low,chopLength),syminfo.mintick)
+chop = math.min(100.0,math.max(0.0,100.0*math.log10(math.max(trSum/chopRange,1.0))/math.log10(chopLength)))
+ph = ta.pivothigh(high,pivotLength,pivotLength)
+pl = ta.pivotlow(low,pivotLength,pivotLength)
+var float lastHigh = na
+var float lastLow = na
+if barstate.isconfirmed
+    if not na(ph)
+        lastHigh := ph
+    if not na(pl)
+        lastLow := pl
+bullBOS = not na(lastHigh) and close > lastHigh and close[1] <= lastHigh
+bearBOS = not na(lastLow) and close < lastLow and close[1] >= lastLow
+bullReject = not na(lastLow) and low < lastLow and close > lastLow
+bearReject = not na(lastHigh) and high > lastHigh and close < lastHigh
+bullStructure = useStructure and (bullBOS or bullReject)
+bearStructure = useStructure and (bearBOS or bearReject)
+liqLow = ta.lowest(low[1],liquidityLength)
+liqHigh = ta.highest(high[1],liquidityLength)
+bullSweep = useLiquidity and low < liqLow and close > liqLow and lowerWick > candleRange*0.25
+bearSweep = useLiquidity and high > liqHigh and close < liqHigh and upperWick > candleRange*0.25
+bullTrap = useTrap and lowerWick > math.max(bodySize,syminfo.mintick)*1.5 and lowerWick > upperWick*1.3 and closePosition >= 0.60
+bearTrap = useTrap and upperWick > math.max(bodySize,syminfo.mintick)*1.5 and upperWick > lowerWick*1.3 and closePosition <= 0.40
+bullAcceleration = macdHist > macdHist[1]
+bearAcceleration = macdHist < macdHist[1]
+bullMomentum = bullCandle and macdHist > 0 and roc > 0 and bodyRatio >= 0.35
+bearMomentum = bearCandle and macdHist < 0 and roc < 0 and bodyRatio >= 0.35
+rsiUp = ta.crossover(rsi,30)
+rsiDown = ta.crossunder(rsi,70)
+bullRSITrend = rsi > 48 and rsi < 72 and rsi > rsi[1]
+bearRSITrend = rsi < 52 and rsi > 28 and rsi < rsi[1]
+bullRSIRev = rsiUp or (rsi < 42 and rsi > rsi[1])
+bearRSIRev = rsiDown or (rsi > 58 and rsi < rsi[1])
+bullQuality = bullCandle and closePosition >= 0.60 and bodyRatio >= minimumBody
+bearQuality = bearCandle and closePosition <= 0.40 and bodyRatio >= minimumBody
+bullImpulse = bullCandle and bodyRatio >= 0.70 and bodySize >= atr*impulseATR
+bearImpulse = bearCandle and bodyRatio >= 0.70 and bodySize >= atr*impulseATR
+var int lastBullImpulse = na
+var int lastBearImpulse = na
+if barstate.isconfirmed
+    if bullImpulse
+        lastBullImpulse := bar_index
+    if bearImpulse
+        lastBearImpulse := bar_index
+recentBull = not na(lastBullImpulse) and bar_index-lastBullImpulse <= impulseBars
+recentBear = not na(lastBearImpulse) and bar_index-lastBearImpulse <= impulseBars
+
+// 11. MTF: глобальные вызовы, подтвержденные HTF
+localDirection = ema20 > ema50 ? 1 : ema20 < ema50 ? -1 : 0
+int mtf1 = chartSeconds == 60 ? localDirection : 0
+int mtf5 = chartSeconds == 300 ? localDirection : 0
+int mtf15 = chartSeconds == 900 ? localDirection : 0
+if chartSeconds > 60
+    mtf1 := request.security(syminfo.tickerid,"1",localDirection,lookahead=barmerge.lookahead_off)
+if chartSeconds < 300
+    mtf5 := request.security(syminfo.tickerid,"5",localDirection[1],lookahead=barmerge.lookahead_on)
+else if chartSeconds > 300
+    mtf5 := request.security(syminfo.tickerid,"5",localDirection,lookahead=barmerge.lookahead_off)
+if chartSeconds < 900
+    mtf15 := request.security(syminfo.tickerid,"15",localDirection[1],lookahead=barmerge.lookahead_on)
+else if chartSeconds > 900
+    mtf15 := request.security(syminfo.tickerid,"15",localDirection,lookahead=barmerge.lookahead_off)
+bullVotes = (mtf1 == 1 ? 1 : 0)+(mtf5 == 1 ? 1 : 0)+(mtf15 == 1 ? 1 : 0)
+bearVotes = (mtf1 == -1 ? 1 : 0)+(mtf5 == -1 ? 1 : 0)+(mtf15 == -1 ? 1 : 0)
+// Дополнительные интервалы используются только для панели; логика голосования V5.2 сохранена.
+int mtf30 = chartSeconds == 1800 ? localDirection : 0
+if chartSeconds < 1800
+    mtf30 := request.security(syminfo.tickerid,"30",localDirection[1],lookahead=barmerge.lookahead_on)
+else if chartSeconds > 1800
+    mtf30 := request.security(syminfo.tickerid,"30",localDirection,lookahead=barmerge.lookahead_off)
+int mtf60 = chartSeconds == 3600 ? localDirection : 0
+if chartSeconds < 3600
+    mtf60 := request.security(syminfo.tickerid,"60",localDirection[1],lookahead=barmerge.lookahead_on)
+else if chartSeconds > 3600
+    mtf60 := request.security(syminfo.tickerid,"60",localDirection,lookahead=barmerge.lookahead_off)
+int mtf240 = chartSeconds == 14400 ? localDirection : 0
+if chartSeconds < 14400
+    mtf240 := request.security(syminfo.tickerid,"240",localDirection[1],lookahead=barmerge.lookahead_on)
+else if chartSeconds > 14400
+    mtf240 := request.security(syminfo.tickerid,"240",localDirection,lookahead=barmerge.lookahead_off)
+int mtfD = chartSeconds == 86400 ? localDirection : 0
+if chartSeconds < 86400
+    mtfD := request.security(syminfo.tickerid,"D",localDirection[1],lookahead=barmerge.lookahead_on)
+else if chartSeconds > 86400
+    mtfD := request.security(syminfo.tickerid,"D",localDirection,lookahead=barmerge.lookahead_off)
+mtfBullAll = (mtf1 == 1 ? 1 : 0)+(mtf5 == 1 ? 1 : 0)+(mtf15 == 1 ? 1 : 0)+(mtf30 == 1 ? 1 : 0)+(mtf60 == 1 ? 1 : 0)+(mtf240 == 1 ? 1 : 0)+(mtfD == 1 ? 1 : 0)
+mtfBearAll = (mtf1 == -1 ? 1 : 0)+(mtf5 == -1 ? 1 : 0)+(mtf15 == -1 ? 1 : 0)+(mtf30 == -1 ? 1 : 0)+(mtf60 == -1 ? 1 : 0)+(mtf240 == -1 ? 1 : 0)+(mtfD == -1 ? 1 : 0)
+
+// 12. Четыре сценария: веса V4.1
+f_pts(bool b, float w) => b ? w : 0.0
+trendMax = 70.0+(useMomentum ? 20 : 0)+(useRSI ? 10 : 0)
+trendBuy = useTrend and bullTrend and bullCandle and close > ema9 ? 100*(25+f_pts(bullStrong,15)+f_pts(bullQuality,15)+(useMomentum ? (bullMomentum ? 20 : bullAcceleration ? 10 : 0) : 0)+f_pts(useRSI and bullRSITrend,10)+f_pts(plusDI>minusDI,5)+f_pts(close>ema200,10))/trendMax : 0.0
+trendSell = useTrend and bearTrend and bearCandle and close < ema9 ? 100*(25+f_pts(bearStrong,15)+f_pts(bearQuality,15)+(useMomentum ? (bearMomentum ? 20 : bearAcceleration ? 10 : 0) : 0)+f_pts(useRSI and bearRSITrend,10)+f_pts(minusDI>plusDI,5)+f_pts(close<ema200,10))/trendMax : 0.0
+effectivePullback = adaptiveTF ? pullbackATR*(chartSeconds==60 ? 0.85 : chartSeconds>=900 ? 1.15 : 1.0) : pullbackATR
+bullTouch = low <= ema20+atr*effectivePullback and low >= ema50-atr*0.25
+bearTouch = high >= ema20-atr*effectivePullback and high <= ema50+atr*0.25
+pullMax = 65.0+(useMomentum ? 15 : 0)+(useRSI ? 10 : 0)+(useTrap or useLiquidity ? 10 : 0)
+pullBuy = usePullback and ema20>ema50 and bullTouch and close>ema20 and bullCandle ? 100*(50+f_pts(bullQuality,15)+f_pts(useMomentum and bullAcceleration,15)+f_pts(useRSI and rsi>rsi[1] and rsi<70,10)+f_pts(bullTrap or bullSweep,10))/pullMax : 0.0
+pullSell = usePullback and ema20<ema50 and bearTouch and close<ema20 and bearCandle ? 100*(50+f_pts(bearQuality,15)+f_pts(useMomentum and bearAcceleration,15)+f_pts(useRSI and rsi<rsi[1] and rsi>30,10)+f_pts(bearTrap or bearSweep,10))/pullMax : 0.0
+revMax = 15.0+(useLiquidity ? 25 : 0)+(useTrap ? 20 : 0)+(useStructure ? 15 : 0)+(useRSI ? 15 : 0)+(useMomentum ? 10 : 0)
+revBuy = useReversal and (bullSweep or bullTrap or bullStructure) and bullCandle ? 100*(f_pts(bullSweep,25)+f_pts(bullTrap,20)+f_pts(bullStructure,15)+f_pts(useRSI and bullRSIRev,15)+f_pts(useMomentum and bullAcceleration,10)+f_pts(bullQuality,10)+f_pts(rangeMarket,5))/revMax : 0.0
+revSell = useReversal and (bearSweep or bearTrap or bearStructure) and bearCandle ? 100*(f_pts(bearSweep,25)+f_pts(bearTrap,20)+f_pts(bearStructure,15)+f_pts(useRSI and bearRSIRev,15)+f_pts(useMomentum and bearAcceleration,10)+f_pts(bearQuality,10)+f_pts(rangeMarket,5))/revMax : 0.0
+breakHigh = ta.highest(high[1],breakoutLength)
+breakLow = ta.lowest(low[1],breakoutLength)
+bullBreak = close>breakHigh and close[1]<=breakHigh
+bearBreak = close<breakLow and close[1]>=breakLow
+breakMax = 75.0+(useMomentum ? 15 : 0)+(useStructure ? 10 : 0)
+breakBuy = useBreakout and bullBreak ? 100*(30+f_pts(bullTrend,20)+f_pts(bullQuality,15)+f_pts(useMomentum and bullMomentum,15)+f_pts(bullStructure,10)+f_pts(adx>adx[1],10))/breakMax : 0.0
+breakSell = useBreakout and bearBreak ? 100*(30+f_pts(bearTrend,20)+f_pts(bearQuality,15)+f_pts(useMomentum and bearMomentum,15)+f_pts(bearStructure,10)+f_pts(adx>adx[1],10))/breakMax : 0.0
+if gradeV43
+    pullBuy *= bullStrong and bullAcceleration ? 1.0 : 0.80
+    pullSell *= bearStrong and bearAcceleration ? 1.0 : 0.80
+    trendBuy *= bullMomentum ? 1.0 : 0.85
+    trendSell *= bearMomentum ? 1.0 : 0.85
+    revBuy *= bullSweep or bullReject ? 1.0 : 0.85
+    revSell *= bearSweep or bearReject ? 1.0 : 0.85
+    breakBuy *= closePosition>=0.75 ? 1.0 : 0.85
+    breakSell *= closePosition<=0.25 ? 1.0 : 0.85
+if useRegime
+    if trendingMarket
+        revBuy *= 0.85
+        revSell *= 0.85
+    else if rangeMarket
+        trendBuy *= 0.85
+        trendSell *= 0.85
+        breakBuy *= 0.85
+        breakSell *= 0.85
+oldBullBest = math.max(math.max(trendBuy,pullBuy),math.max(revBuy,breakBuy))
+oldBearBest = math.max(math.max(trendSell,pullSell),math.max(revSell,breakSell))
+oldBullEngine = oldBullBest<=0 ? -1 : oldBullBest==trendBuy ? 0 : oldBullBest==pullBuy ? 1 : oldBullBest==revBuy ? 2 : 3
+oldBearEngine = oldBearBest<=0 ? -1 : oldBearBest==trendSell ? 0 : oldBearBest==pullSell ? 1 : oldBearBest==revSell ? 2 : 3
+oldBullScore = math.min(100.0,oldBullBest)
+oldBearScore = math.min(100.0,oldBearBest)
+float slope = (ema20-ema20[3])/atrSafe
+bool trendUp44 = bullStrong and slope>0.08 and plusDI>minusDI
+bool trendDown44 = bearStrong and slope< -0.08 and minusDI>plusDI
+float tb44 = newTrend ? (trendUp44 and bullCandle and close>ema9 and not bullImpulse ? 40+f_pts(bullQuality,15)+f_pts(useMomentum and bullAcceleration,15)+f_pts(useRSI and bullRSITrend,10)+f_pts(close>ema200,10)+f_pts(useMTF and bullVotes>=2,10) : 0.0) : trendBuy
+float ts44 = newTrend ? (trendDown44 and bearCandle and close<ema9 and not bearImpulse ? 40+f_pts(bearQuality,15)+f_pts(useMomentum and bearAcceleration,15)+f_pts(useRSI and bearRSITrend,10)+f_pts(close<ema200,10)+f_pts(useMTF and bearVotes>=2,10) : 0.0) : trendSell
+bool pullUp44 = bullTrend and low<=ema20+atrSafe*effectivePullback and close>ema9 and close>open and (low[1]<=ema20[1] or close[1]<ema9[1])
+bool pullDown44 = bearTrend and high>=ema20-atrSafe*effectivePullback and close<ema9 and close<open and (high[1]>=ema20[1] or close[1]>ema9[1])
+float pb44 = newPull ? (usePullback and pullUp44 ? 40+f_pts(bullQuality,15)+f_pts(useMomentum and bullAcceleration,15)+f_pts(bullStrong,10)+f_pts(bullTrap or bullSweep,10)+f_pts(useRSI and bullRSITrend,10) : 0.0) : pullBuy
+float ps44 = newPull ? (usePullback and pullDown44 ? 40+f_pts(bearQuality,15)+f_pts(useMomentum and bearAcceleration,15)+f_pts(bearStrong,10)+f_pts(bearTrap or bearSweep,10)+f_pts(useRSI and bearRSITrend,10) : 0.0) : pullSell
+bool revUp44 = (bullSweep or (useStructure and bullReject)) and closePosition>=0.60 and bullCandle
+bool revDown44 = (bearSweep or (useStructure and bearReject)) and closePosition<=0.40 and bearCandle
+float rb44 = newReversal ? (useReversal and revUp44 ? 40+f_pts(bullTrap,15)+f_pts(useRSI and bullRSIRev,15)+f_pts(useMomentum and bullAcceleration,15)+f_pts(rangeMarket,10)+f_pts(bullQuality,5) : 0.0) : revBuy
+float rs44 = newReversal ? (useReversal and revDown44 ? 40+f_pts(bearTrap,15)+f_pts(useRSI and bearRSIRev,15)+f_pts(useMomentum and bearAcceleration,15)+f_pts(rangeMarket,10)+f_pts(bearQuality,5) : 0.0) : revSell
+float bb44 = newBreakout ? (useBreakout and bullBreak and close-breakHigh>=atrSafe*0.08 and closePosition>=0.75 and bodyRatio>=0.50 ? 40+f_pts(useMomentum and bullMomentum,20)+f_pts(bullTrend,15)+f_pts(adx>adx[1],15)+f_pts(useMTF and bullVotes>=2,10) : 0.0) : breakBuy
+float bs44 = newBreakout ? (useBreakout and bearBreak and breakLow-close>=atrSafe*0.08 and closePosition<=0.25 and bodyRatio>=0.50 ? 40+f_pts(useMomentum and bearMomentum,20)+f_pts(bearTrend,15)+f_pts(adx>adx[1],15)+f_pts(useMTF and bearVotes>=2,10) : 0.0) : breakSell
+if not useTrend
+    tb44 := 0.0
+    ts44 := 0.0
+if newRegime
+    if rangeMarket
+        tb44 *= 0.85
+        ts44 *= 0.85
+        bb44 *= 0.85
+        bs44 *= 0.85
+    if trendingMarket
+        rb44 *= bullVotes>=2 ? 1.0 : 0.85
+        rs44 *= bearVotes>=2 ? 1.0 : 0.85
+if newGrade
+    tb44 *= bullQuality and (not useMomentum or bullAcceleration) ? 1.0 : 0.85
+    ts44 *= bearQuality and (not useMomentum or bearAcceleration) ? 1.0 : 0.85
+    pb44 *= bullQuality and (not useMomentum or bullAcceleration) ? 1.0 : 0.85
+    ps44 *= bearQuality and (not useMomentum or bearAcceleration) ? 1.0 : 0.85
+    rb44 *= (not useRSI or bullRSIRev) and (not useMomentum or bullAcceleration) ? 1.0 : 0.85
+    rs44 *= (not useRSI or bearRSIRev) and (not useMomentum or bearAcceleration) ? 1.0 : 0.85
+    bb44 *= (not useMomentum or bullMomentum) ? 1.0 : 0.85
+    bs44 *= (not useMomentum or bearMomentum) ? 1.0 : 0.85
+newBullScore = math.max(math.max(tb44,pb44),math.max(rb44,bb44))
+newBearScore = math.max(math.max(ts44,ps44),math.max(rs44,bs44))
+newBullEngine = newBullScore<=0 ? -1 : newBullScore==tb44 ? 0 : newBullScore==pb44 ? 1 : newBullScore==rb44 ? 2 : 3
+newBearEngine = newBearScore<=0 ? -1 : newBearScore==ts44 ? 0 : newBearScore==ps44 ? 1 : newBearScore==rs44 ? 2 : 3
+isNew = algorithm=="V4.4"
+bullScore = isNew ? newBullScore : oldBullScore
+bearScore = isNew ? newBearScore : oldBearScore
+bullEngine = isNew ? newBullEngine : oldBullEngine
+bearEngine = isNew ? newBearEngine : oldBearEngine
+bullGrade = f_grade(bullScore)
+bearGrade = f_grade(bearScore)
+sessionTime = time(timeframe.period,tradeSession,sessionTimezone)
+sessionAllowed = not useSession or not na(sessionTime)
+ready = bar_index>=200 and not na(volatilityRatio) and not na(chop) and not na(adx)
+effectiveMinVolatility = adaptiveInstrument ? volatilityLowAdaptive : minVolatility
+effectiveMaxVolatility = adaptiveInstrument ? volatilityHighAdaptive : maxVolatility
+volAllowed = not useVolatility or (volatilityRatio>=effectiveMinVolatility and volatilityRatio<=effectiveMaxVolatility)
+
+// 13. Независимые тесты: 4 режима x 5 экспираций
+algoOffset = isNew ? 20 : 0
+selected = algoOffset+selectedMode*5+expiration-1
+compareAB = panelPage=="Сравнение версий"
+pageMode = fullPageMode=="A+B+C" ? 0 : fullPageMode=="A+B" ? 1 : fullPageMode=="Строгий A+B" ? 2 : 3
+scopeModes = loadMode=="Стандартный" ? standardScope=="Режимы" : loadMode=="Авто" and panelPage=="Режимы"
+scopeExp = loadMode=="Стандартный" ? standardScope=="Экспирации" : loadMode=="Авто" and (panelPage=="Экспирации" or panelPage=="Все 20 тестов")
+scopeFull = loadMode=="Полный"
+scopeMode = loadMode=="Авто" and panelPage=="Все 20 тестов" ? pageMode : selectedMode
+memoryActive = useMemory or (memoryMonitor and (scopeModes or scopeExp or scopeFull or panelPage=="Память" or compareAB))
+f_testEnabled(int id) =>
+    panelPage=="Исследование сигналов" ? id==selected : compareAB ? id%20==selected%20 : id==selected or (int(math.floor(id/20))*20==algoOffset and (scopeFull or (scopeModes and id%5==expiration-1) or (scopeExp and int(math.floor((id%20)/5))==scopeMode)))
+var array<int> enabledTests = array.new_int()
+if barstate.isfirst
+    for id = 0 to 39
+        if f_testEnabled(id)
+            array.push(enabledTests,id)
+var int firstTestBar = useDateFilter ? 200 : math.max(200,last_bar_index-historyDepth+1)
+inTestWindow = bar_index>=firstTestBar
+var int qSplitBar = firstTestBar + int(math.floor(math.max(1,last_bar_index-firstTestBar+1)*quantTrainPct/100.0))
+int qSplitTime = quantAutoSplit and useDateFilter ? startDate + int(math.floor((endDate-startDate)*quantTrainPct/100.0)) : quantSplit
+bool qOos = quantAutoSplit and not useDateFilter ? bar_index>=qSplitBar : time_close>=qSplitTime
+bool qCross = quantAutoSplit and not useDateFilter ? false : time_close<qSplitTime and time_close+expiration*60000>qSplitTime
+var int qObservedSplit = na
+var int actualStart = na
+if inTestWindow and (not useDateFilter or time_close>=startDate) and na(actualStart)
+    actualStart := time_close
+const int TESTS = 40
+const int GROUPS = 12
+var array<int> wins = array.new_int(TESTS*GROUPS,0)
+var array<int> losses = array.new_int(TESTS*GROUPS,0)
+var array<int> ties = array.new_int(TESTS*GROUPS,0)
+var array<int> pending = array.new_int(TESTS,0)
+var array<int> skipped = array.new_int(TESTS,0)
+var array<int> lastSignal = array.new_int(TESTS,na)
+var array<int> winStreak = array.new_int(TESTS,0)
+var array<int> lossStreak = array.new_int(TESTS,0)
+var array<int> maxWinStreak = array.new_int(TESTS,0)
+var array<int> maxLossStreak = array.new_int(TESTS,0)
+var array<float> equity = array.new_float(TESTS,0)
+var array<float> peak = array.new_float(TESTS,0)
+var array<float> drawdown = array.new_float(TESTS,0)
+// Временная статистика привязана ко времени появления сигнала, а не закрытия экспирации.
+var array<int> hourWins = array.new_int(TESTS*24,0)
+var array<int> hourLosses = array.new_int(TESTS*24,0)
+var array<int> hourTies = array.new_int(TESTS*24,0)
+var array<int> weekdayWins = array.new_int(TESTS*7,0)
+var array<int> weekdayLosses = array.new_int(TESTS*7,0)
+var array<int> weekdayTies = array.new_int(TESTS*7,0)
+// Память выделяется только когда сбор/фильтрация действительно включены.
+// В обычном режиме не резервируем до 96 000 лишних элементов.
+var array<int> memData = array.new_int(memoryActive ? TESTS*8*memoryLength : 0,0)
+var array<int> memPos = array.new_int(memoryActive ? TESTS*8 : 0,0)
+var array<int> memCount = array.new_int(memoryActive ? TESTS*8 : 0,0)
+var array<int> memWins = array.new_int(memoryActive ? TESTS*8 : 0,0)
+var array<int> memLosses = array.new_int(memoryActive ? TESTS*8 : 0,0)
+var array<int> memRejected = array.new_int(memoryActive ? TESTS*8 : 0,0)
+f_memKey(int id,int engine,int direction) => id*8+engine+(id>=20 and newMemory and direction==-1 ? 4 : 0)
+f_memUpdate(int id, int engine, int direction, int outcome) =>
+    int k = f_memKey(id,engine,direction)
+    int p = array.get(memPos,k)
+    int slot = k*memoryLength+p
+    int old = array.get(memData,slot)
+    array.set(memWins,k,array.get(memWins,k)-(old==1 ? 1 : 0)+(outcome==1 ? 1 : 0))
+    array.set(memLosses,k,array.get(memLosses,k)-(old==-1 ? 1 : 0)+(outcome==-1 ? 1 : 0))
+    array.set(memData,slot,outcome)
+    array.set(memPos,k,(p+1)%memoryLength)
+    array.set(memCount,k,math.min(memoryLength,array.get(memCount,k)+1))
+    0
+f_memWR(int id,int engine,int direction) =>
+    int k = f_memKey(id,engine,direction)
+    int w = array.get(memWins,k)
+    int l = array.get(memLosses,k)
+    w+l>0 ? 100.0*w/(w+l) : na
+f_memAllowed(int id,int engine,int direction) =>
+    bool allowed = true
+    if useMemory and engine>=0
+        int k = f_memKey(id,engine,direction)
+        int n = array.get(memWins,k)+array.get(memLosses,k)
+        if n>=memoryMinimum and f_memWR(id,engine,direction)<memoryFloor
+            int rejected = array.get(memRejected,k)+1
+            array.set(memRejected,k,rejected)
+            allowed := rejected%memoryRecovery==0
+    allowed
+
+type Trade
+    int id
+    int direction
+    int signalTime
+    int expiryTime
+    float entry
+    int grade
+    int engine
+var array<Trade> queue = array.new<Trade>()
+var array<label> labels = array.new_label()
+f_label(label item) =>
+    array.push(labels,item)
+    if array.size(labels)>labelHistory
+        label.delete(array.shift(labels))
+    0
+f_add(int id,int groupIndex,int outcome) =>
+    int k = id*GROUPS+groupIndex
+    if outcome==1
+        array.set(wins,k,array.get(wins,k)+1)
+    else if outcome==-1
+        array.set(losses,k,array.get(losses,k)+1)
+    else
+        array.set(ties,k,array.get(ties,k)+1)
+    0
+f_settle(Trade t,float price) =>
+    int result = price==t.entry ? (tieRefund ? 0 : -1) : (price-t.entry)*t.direction>0 ? 1 : -1
+    f_add(t.id,0,result)
+    int signalHour = hour(t.signalTime,sessionTimezone)
+    int signalWeekday = dayofweek(t.signalTime,sessionTimezone)-1
+    int hourIndex = t.id*24+signalHour
+    int weekdayIndex = t.id*7+signalWeekday
+    if result==1
+        array.set(hourWins,hourIndex,array.get(hourWins,hourIndex)+1)
+        array.set(weekdayWins,weekdayIndex,array.get(weekdayWins,weekdayIndex)+1)
+    else if result==-1
+        array.set(hourLosses,hourIndex,array.get(hourLosses,hourIndex)+1)
+        array.set(weekdayLosses,weekdayIndex,array.get(weekdayLosses,weekdayIndex)+1)
+    else
+        array.set(hourTies,hourIndex,array.get(hourTies,hourIndex)+1)
+        array.set(weekdayTies,weekdayIndex,array.get(weekdayTies,weekdayIndex)+1)
+    if t.id==selected or panelPage=="Сравнение версий"
+        f_add(t.id,t.direction==1 ? 1 : 2,result)
+        f_add(t.id,6-t.grade,result)
+        f_add(t.id,6+t.engine,result)
+    if useSplit
+        f_add(t.id,t.signalTime>=splitDate ? 11 : 10,result)
+    if memoryActive
+        f_memUpdate(t.id,t.engine,t.direction,result)
+    int ws = result==1 ? array.get(winStreak,t.id)+1 : 0
+    int ls = result==-1 ? array.get(lossStreak,t.id)+1 : 0
+    array.set(winStreak,t.id,ws)
+    array.set(lossStreak,t.id,ls)
+    array.set(maxWinStreak,t.id,math.max(ws,array.get(maxWinStreak,t.id)))
+    array.set(maxLossStreak,t.id,math.max(ls,array.get(maxLossStreak,t.id)))
+    float eq = array.get(equity,t.id)+(result==1 ? payout/100.0 : result==-1 ? -1.0 : 0.0)
+    float pk = math.max(eq,array.get(peak,t.id))
+    array.set(equity,t.id,eq)
+    array.set(peak,t.id,pk)
+    array.set(drawdown,t.id,math.max(array.get(drawdown,t.id),pk-eq))
+    result
+
+// 14. Расчет результата только по закрытым минутам
+f_processMinute(int mt,int mc,float op,float cl) =>
+    int i = 0
+    int queueSize = array.size(queue)
+    while i<queueSize
+        Trade t = array.get(queue,i)
+        bool remove = false
+        bool invalid = false
+        if na(t.entry) and mt>=t.signalTime
+            if mt==t.signalTime
+                t.entry := op
+            else
+                invalid := true
+        if not invalid and not na(t.entry)
+            if mc==t.expiryTime
+                int result = f_settle(t,cl)
+                if t.id==selected and showResults
+                    f_label(label.new(mt,cl,result==1 ? "ПОБЕДА" : result==-1 ? "ПОРАЖЕНИЕ" : "НИЧЬЯ",xloc=xloc.bar_time,style=label.style_label_left,color=result==1 ? buyColor : result==-1 ? sellColor : color.gray,textcolor=signalTextColor,size=resultSize))
+                remove := true
+            else if mc>t.expiryTime
+                invalid := true
+        if invalid
+            array.set(skipped,t.id,array.get(skipped,t.id)+1)
+            remove := true
+        if remove
+            array.set(pending,t.id,array.get(pending,t.id)-1)
+            array.remove(queue,i)
+            queueSize -= 1
+        else
+            i += 1
+    0
+var array<int> emptyMinuteInts = array.new_int()
+var array<float> emptyMinuteFloats = array.new_float()
+[minuteTimes,minuteEnds,minuteOpens,minutePrices] = if supportedTF and chartSeconds>60
+    request.security_lower_tf(syminfo.tickerid,"1",[time,time_close,open,close],ignore_invalid_timeframe=true)
+else
+    [emptyMinuteInts,emptyMinuteInts,emptyMinuteFloats,emptyMinuteFloats]
+if supportedTF and barstate.isconfirmed and array.size(queue)>0
+    if timeframe.multiplier==1
+        f_processMinute(time,time_close,open,close)
+    else
+        int n = array.size(minuteTimes)
+        if n>0
+            for i = 0 to n-1
+                f_processMinute(array.get(minuteTimes,i),array.get(minuteEnds,i),array.get(minuteOpens,i),array.get(minutePrices,i))
+        else
+            while array.size(queue)>0
+                Trade t = array.shift(queue)
+                array.set(pending,t.id,array.get(pending,t.id)-1)
+                array.set(skipped,t.id,array.get(skipped,t.id)+1)
+
+// 15. Условия режимов и Smart Entry
+f_pause(int m) => cooldown+(smartCooldown ? (volatileMarket ? 3 : rangeMarket ? 1 : 0) : 0)+(m==2 ? 1 : m==3 ? 2 : 0)
+f_directionBlock(int m,int d,bool variant) =>
+    bool buy = d==1
+    bool strict = m>=2
+    float score = variant ? (buy ? newBullScore : newBearScore) : (buy ? oldBullScore : oldBearScore)
+    float opposite = variant ? (buy ? newBearScore : newBullScore) : (buy ? oldBearScore : oldBullScore)
+    int grade = f_grade(score)
+    int votes = buy ? bullVotes : bearVotes
+    int otherVotes = buy ? bearVotes : bullVotes
+    int engine = variant ? (buy ? newBullEngine : newBearEngine) : (buy ? oldBullEngine : oldBearEngine)
+    bool reversal = (scenarioFilters or variant and newReversal) and engine==2
+    // На младших графиках старшие таймфреймы не обязаны совпадать все одновременно.
+    // Два подтверждения из трёх достаточно для строгого режима; развороту разрешено одно.
+    int required = m==0 ? 1 : m==3 ? 3 : 2
+    if reversal
+        required := math.max(1,required-1)
+    float minimum = m==0 ? thresholdC : m==3 ? thresholdA : m==2 ? math.min(100.0,thresholdB+5) : thresholdB
+    float difference = math.max(minDifference,m==0 ? 0 : m==1 ? 12 : m==2 ? 18 : 25)
+    bool classOK = (grade==3 and enableA) or (grade==2 and enableB and m<3) or (grade==1 and enableC and m==0)
+    bool mtfOK = not useMTF or (votes>=required and (m==0 or reversal or votes>otherVotes))
+    bool adxOK = not useADX or adx>=math.max(effectiveAdxMinimum,reversal ? effectiveAdxMinimum : m==3 ? 20.0 : m==2 ? effectiveAdxTrend*0.75 : effectiveAdxMinimum)
+    bool chopOK = not useChop or chop<=(m==3 ? math.min(chopLimit,60.0) : strict ? math.min(chopLimit,65.0) : chopLimit)
+    bool quality = buy ? bullQuality : bearQuality
+    bool noiseOK = not useNoise or quality or (buy ? bullTrap or bullSweep : bearTrap or bearSweep)
+    bool impulseOK = not useImpulse or (buy ? not bullImpulse and not recentBear : not bearImpulse and not recentBull)
+    bool distanceOK = not useOverextension or (buy ? close-ema20 : ema20-close)<=atr*(strict ? math.min(maxDistance,1.5) : maxDistance)
+    bool directionalDI = buy ? plusDI>minusDI : minusDI>plusDI
+    bool patternConfirmation = reversal or (buy ? bullStructure or bullSweep or bullTrap : bearStructure or bearSweep or bearTrap)
+    bool momentumConfirmation = not useMomentum or (buy ? bullAcceleration : bearAcceleration)
+    bool strictOK = m<2 ? true : m==2 ? (quality and (momentumConfirmation or patternConfirmation) and (reversal or not useADX or directionalDI)) : (quality and (not useMomentum or momentumConfirmation) and (reversal or not useADX or directionalDI))
+    bool scenarioOK = not scenarioFilters or (engine==0 ? (buy ? bullStrong : bearStrong) : engine==1 ? (buy ? bullAcceleration : bearAcceleration) : engine==2 ? (buy ? bullSweep or bullReject or bullTrap : bearSweep or bearReject or bearTrap) : engine==3 ? (buy ? closePosition>=0.70 : closePosition<=0.30) : false)
+    bool falseOK = not useFalseProtection or (candleRange<=atrSafe*maxCandleATR and (buy ? upperWick : lowerWick)/candleRange<=maxOppositeWick)
+    bool entryOK = (not useSmartEntry or (bodySize>=atrSafe*minBodyATR and (buy ? closePosition>=0.55 : closePosition<=0.45))) and (not variant or not newEntry or (engine==2 or math.abs(close-ema9)<=atrSafe*entryATR))
+    not (buy ? allowBuy : allowSell) ? "НАПРАВЛЕНИЕ ВЫКЛ." : score<minimum ? "МАЛО БАЛЛОВ" : score-opposite<difference ? "СЛАБОЕ ПРЕИМУЩЕСТВО" : not classOK ? "БЛОК КЛАССА" : not mtfOK ? "БЛОК ТАЙМФРЕЙМОВ" : not adxOK ? "БЛОК ADX" : not chopOK ? "БЛОК БОКОВИКА" : not noiseOK ? "ПО СВЕЧЕ" : not impulseOK ? "ИМПУЛЬС" : not distanceOK ? "ПОЗДНИЙ ВХОД" : not strictOK ? "БЛОК СТРОГОГО РЕЖИМА" : not falseOK ? "БЛОК ЛОЖНЫХ СИГНАЛОВ" : not entryOK ? "УМНЫЙ ВХОД" : not scenarioOK ? "СЦЕНАРИЙ" : "ГОТОВ"
+f_directionAllowed(int m,int d,bool variant) => f_directionBlock(m,d,variant)=="ГОТОВ"
+
+bool buySignal = false
+bool sellSignal = false
+bool mainMemoryBlock = false
+bool mainCandidate = false
+minuteCoverage = supportedTF and (timeframe.multiplier==1 or array.size(minuteTimes)>0)
+if inTestWindow and minuteCoverage and ready and barstate.isconfirmed and sessionAllowed and volAllowed
+    int cachedKey = -1
+    bool cachedAllowed = false
+    for id in enabledTests
+        bool variant = id>=20
+        float bs = variant ? newBullScore : oldBullScore
+        float ss = variant ? newBearScore : oldBearScore
+        int direction = bs>ss ? 1 : ss>bs ? -1 : 0
+        int engine = variant ? (direction==1 ? newBullEngine : newBearEngine) : (direction==1 ? oldBullEngine : oldBearEngine)
+        int grade = f_grade(math.max(bs,ss))
+        int m = int(math.floor((id%20)/5))
+        int e = id%5+1
+        if direction!=0 and grade>0 and engine>=0
+            int key = int(math.floor(id/5))
+            if key!=cachedKey
+                cachedAllowed := f_directionAllowed(m,direction,variant)
+                cachedKey := key
+            int previous = array.get(lastSignal,id)
+            bool pauseOK = na(previous) or bar_index-previous>f_pause(m)
+            bool queueOK = allowOverlap or array.get(pending,id)==0
+            bool dateOK = not useDateFilter or (time_close>=startDate and time_close+e*60000<=endDate)
+            bool splitOK = not useSplit or time_close>=splitDate or time_close+e*60000<=splitDate
+            if pauseOK and queueOK and dateOK and splitOK and cachedAllowed
+                if id==selected
+                    mainCandidate := true
+                if f_memAllowed(id,engine,direction)
+                    array.push(queue,Trade.new(id,direction,time_close,time_close+e*60000,na,grade,engine))
+                    array.set(pending,id,array.get(pending,id)+1)
+                    array.set(lastSignal,id,bar_index)
+                    if id==selected
+                        buySignal := direction==1
+                        sellSignal := direction==-1
+                else if id==selected
+                    mainMemoryBlock := true
+
+// 16. Исследование сигналов
+const int QN = 8
+const int QG = 31
+var array<bool> qPhase = array.new_bool(QN,false)
+var array<int> qReason = array.new_int(QN,0)
+var array<int> qw = array.new_int(QN*QG,0)
+var array<int> ql = array.new_int(QN*QG,0)
+var array<int> qd = array.new_int(QN*QG,0)
+var array<int> qt = array.new_int(QN,na)
+var array<float> qe = array.new_float(QN,na)
+var array<int> qdir = array.new_int(QN,0)
+var array<int> qctx = array.new_int(QN,0)
+var array<int> qgrade = array.new_int(QN,0)
+var array<int> qskip = array.new_int(QN,0)
+var array<int> qlast = array.new_int(QN,na)
+var int qChosen = -1
+var bool qFrozen = false
+f_qname(int k) => k==0 ? "ТРЕНД" : k==1 ? "ОТКАТ" : k==2 ? "РАЗВОРОТ" : k==3 ? "ПРОБОЙ" : k==4 ? "ПРИНЯТЫЕ" : k==5 ? "ОТКЛОНЁННЫЕ" : k==6 ? "ПО СВЕЧЕ" : "ПРОТИВ СВЕЧИ"
+f_qadd(int k,int g,int outcome) =>
+    int ix = k*QG+g
+    if outcome==1
+        array.set(qw,ix,array.get(qw,ix)+1)
+    else if outcome==-1
+        array.set(ql,ix,array.get(ql,ix)+1)
+    else
+        array.set(qd,ix,array.get(qd,ix)+1)
+    0
+f_qclear(int k,bool skip) =>
+    if skip
+        array.set(qskip,k,array.get(qskip,k)+1)
+    array.set(qt,k,na)
+    array.set(qe,k,na)
+    0
+f_qminute(int mt,int mc,float op,float cl) =>
+    for k=0 to QN-1
+        int st=array.get(qt,k)
+        if not na(st)
+            int target=st+expiration*60000
+            float entry=array.get(qe,k)
+            if na(entry) and mt>=st
+                if mt==st
+                    entry:=op
+                    array.set(qe,k,entry)
+                else
+                    f_qclear(k,true)
+            if not na(array.get(qt,k)) and not na(entry)
+                if mc==target
+                    int outcome=cl==entry ? (tieRefund ? 0 : -1) : (cl-entry)*array.get(qdir,k)>0 ? 1 : -1
+                    f_qadd(k,0,outcome)
+                    f_qadd(k,array.get(qctx,k),outcome)
+                    int gr=array.get(qgrade,k)
+                    if gr>0
+                        f_qadd(k,7-gr,outcome)
+                    bool phase=array.get(qPhase,k)
+                    bool up=array.get(qdir,k)==1
+                    f_qadd(k,phase ? 8 : 7,outcome)
+                    f_qadd(k,up ? 9 : 10,outcome)
+                    f_qadd(k,phase ? (up ? 13 : 14) : (up ? 11 : 12),outcome)
+                    if k==5
+                        f_qadd(k,15+array.get(qReason,k),outcome)
+                    f_qclear(k,false)
+                else if mc>target
+                    f_qclear(k,true)
+    0
+f_qoffer(int k,int d,int gr,int reason=0) =>
+    int prev=array.get(qlast,k)
+    bool pauseOK=na(prev) or bar_index-prev>cooldown
+    bool dateOK=not useDateFilter or (time_close>=startDate and time_close+expiration*60000<=endDate)
+    bool splitOK=not qCross
+    if d!=0 and na(array.get(qt,k)) and pauseOK and dateOK and splitOK
+        array.set(qt,k,time_close)
+        array.set(qPhase,k,qOos)
+        array.set(qReason,k,reason)
+        array.set(qdir,k,d)
+        array.set(qgrade,k,gr)
+        array.set(qctx,k,trendingMarket and not volatileMarket ? 1 : rangeMarket and not volatileMarket ? 2 : 3)
+        array.set(qlast,k,bar_index)
+    0
+f_qscore(int k,float b,float a) =>
+    float score=math.max(b,a)
+    if score>=thresholdC and b!=a
+        f_qoffer(k,b>a ? 1 : -1,f_grade(score))
+    0
+f_qdec(int k,int g) => array.get(qw,k*QG+g)+array.get(ql,k*QG+g)
+f_qn(int k,int g) => f_qdec(k,g)+array.get(qd,k*QG+g)
+f_qwr(int k,int g) =>
+    int n=f_qdec(k,g)
+    n>0 ? 100.0*array.get(qw,k*QG+g)/n : na
+f_qmean(int k,int g) =>
+    int n=f_qn(k,g)
+    n>0 ? (array.get(qw,k*QG+g)*payout/100.0-array.get(ql,k*QG+g))/n : na
+f_qlower(int k,int g) =>
+    int n=f_qdec(k,g)
+    float out=na
+    if n>0
+        float p=array.get(qw,k*QG+g)*1.0/n
+        float z=1.959964
+        float z2=z*z
+        out:=100*(p+z2/(2*n)-z*math.sqrt((p*(1-p)+z2/(4*n))/n))/(1+z2/n)
+    out
+f_qreason(int d) =>
+    string why=f_directionBlock(selectedMode,d,isNew)
+    switch why
+        "НАПРАВЛЕНИЕ ВЫКЛ." => 0
+        "МАЛО БАЛЛОВ" => 1
+        "СЛАБОЕ ПРЕИМУЩЕСТВО" => 2
+        "БЛОК КЛАССА" => 3
+        "БЛОК ТАЙМФРЕЙМОВ" => 4
+        "БЛОК ADX" => 5
+        "БЛОК БОКОВИКА" => 6
+        "ПО СВЕЧЕ" => 7
+        "ИМПУЛЬС" => 8
+        "ПОЗДНИЙ ВХОД" => 9
+        "БЛОК СТРОГОГО РЕЖИМА" => 10
+        "БЛОК ЛОЖНЫХ СИГНАЛОВ" => 11
+        "УМНЫЙ ВХОД" => 12
+        "СЦЕНАРИЙ" => 13
+        => 14
+f_qreasonName(int n) =>
+    switch n
+        0 => "НАПРАВЛЕНИЕ ВЫКЛ."
+        1 => "МАЛО БАЛЛОВ"
+        2 => "СЛАБОЕ ПРЕИМУЩЕСТВО"
+        3 => "БЛОК КЛАССА"
+        4 => "БЛОК ТАЙМФРЕЙМОВ"
+        5 => "БЛОК ADX"
+        6 => "БЛОК БОКОВИКА"
+        7 => "ПО СВЕЧЕ"
+        8 => "ИМПУЛЬС"
+        9 => "ПОЗДНИЙ ВХОД"
+        10 => "БЛОК СТРОГОГО РЕЖИМА"
+        11 => "БЛОК ЛОЖНЫХ СИГНАЛОВ"
+        12 => "УМНЫЙ ВХОД"
+        13 => "СЦЕНАРИЙ"
+        14 => "ПАУЗА / ОЧЕРЕДЬ / ПАМЯТЬ / ПРОЧЕЕ"
+        => "-"
+quantOn=panelPage=="Исследование сигналов" and runDeepResearch
+if quantOn and supportedTF and barstate.isconfirmed and inTestWindow
+    if qOos and not qFrozen
+        qObservedSplit:=time_close
+        for k=0 to QN-1
+            if not na(array.get(qt,k)) and not array.get(qPhase,k)
+                f_qclear(k,true)
+    if timeframe.multiplier==1
+        f_qminute(time,time_close,open,close)
+    else if array.size(minuteTimes)>0
+        for i=0 to array.size(minuteTimes)-1
+            f_qminute(array.get(minuteTimes,i),array.get(minuteEnds,i),array.get(minuteOpens,i),array.get(minutePrices,i))
+    else
+        for k=0 to QN-1
+            if not na(array.get(qt,k))
+                f_qclear(k,true)
+    if not qFrozen and qOos
+        float best=100.0/(1+payout/100.0)
+        for k=0 to 3
+            float lower=f_qlower(k,7)
+            if f_qdec(k,7)>=quantMin and not na(lower) and lower>best
+                best:=lower
+                qChosen:=k
+        qFrozen:=true
+    if ready and minuteCoverage and sessionAllowed
+        f_qscore(0,trendBuy,trendSell)
+        f_qscore(1,pullBuy,pullSell)
+        f_qscore(2,revBuy,revSell)
+        f_qscore(3,breakBuy,breakSell)
+        int rawDir=bullScore>bearScore ? 1 : bearScore>bullScore ? -1 : 0
+        int rawGrade=f_grade(math.max(bullScore,bearScore))
+        if rawDir!=0 and rawGrade>0
+            if buySignal or sellSignal
+                f_qoffer(4,rawDir,rawGrade)
+            else
+                f_qoffer(5,rawDir,rawGrade,f_qreason(rawDir))
+        int candleDir=close>open ? 1 : close<open ? -1 : 0
+        f_qoffer(6,candleDir,0)
+        f_qoffer(7,-candleDir,0)
+
+// 17. Метки выбранного режима
+if showSignals and (buySignal or sellSignal)
+    bool b = buySignal
+    int g = b ? bullGrade : bearGrade
+    int eng = b ? bullEngine : bearEngine
+    string txt = b ? "ВВЕРХ" : "ВНИЗ"
+    if showSignalGrade
+        txt += " "+f_gradeText(g)
+    if showSignalScore
+        txt += "\n"+str.tostring(b ? bullScore : bearScore,"#")+"/100"
+    if showSignalScenario
+        txt += "\n"+f_engineText(eng)
+    f_label(label.new(bar_index,b ? low : high,txt,style=b ? label.style_label_up : label.style_label_down,color=b ? buyColor : sellColor,textcolor=signalTextColor,size=signalSize))
+plot(showEMAs and showEMA9 ? ema9 : na,"EMA 9",color=color.white,linewidth=emaWidth)
+plot(showEMAs and showEMA20 ? ema20 : na,"EMA 20",color=color.yellow,linewidth=emaWidth)
+plot(showEMAs and showEMA50 ? ema50 : na,"EMA 50",color=color.orange,linewidth=emaWidth)
+plot(showEMAs and showEMA200 ? ema200 : na,"EMA 200",color=color.blue,linewidth=emaWidth)
+
+// 18. Таймер и цена входа последней активной сделки
+var line entryLine = na
+float activeEntry = na
+int activeStart = na
+int activeEnd = na
+int activeDirection = 0
+if barstate.islast
+    int i = array.size(queue)-1
+    while i>=0
+        Trade t = array.get(queue,i)
+        if t.id==selected
+            activeEntry := t.entry
+            activeStart := t.signalTime
+            activeEnd := t.expiryTime
+            activeDirection := t.direction
+            if na(activeEntry)
+                if timeframe.isminutes and timeframe.multiplier==1 and time==activeStart
+                    activeEntry := open
+                else if supportedTF and array.size(minuteTimes)>0
+                    for j = 0 to array.size(minuteTimes)-1
+                        if array.get(minuteTimes,j)==activeStart
+                            activeEntry := array.get(minuteOpens,j)
+            break
+        i -= 1
+    if not na(entryLine)
+        line.delete(entryLine)
+        entryLine := na
+    if showEntryLine and not na(activeEntry) and not na(activeEnd)
+        entryLine := line.new(activeStart,activeEntry,activeEnd,activeEntry,xloc=xloc.bar_time,color=activeDirection==1 ? buyColor : sellColor,width=entryWidth,style=line.style_dashed)
+clockNow = barstate.isrealtime ? timenow : time_close
+secondsLeft = na(activeEnd) ? 0 : int(math.max(0,math.ceil((activeEnd-clockNow)/1000.0)))
+timerText = na(activeEnd) ? "-" : na(activeEntry) ? "ЖДЁМ ОТКРЫТИЯ" : secondsLeft==0 ? "РАСЧЁТ ИТОГА" : str.tostring(int(math.floor(secondsLeft/60)))+":"+str.tostring(secondsLeft%60,"00")
+
+// 19. Статистика
+f_w(int id,int g) => array.get(wins,id*GROUPS+g)
+f_l(int id,int g) => array.get(losses,id*GROUPS+g)
+f_d(int id,int g) => array.get(ties,id*GROUPS+g)
+f_n(int id,int g) => f_w(id,g)+f_l(id,g)+f_d(id,g)
+f_wr(int id,int g) =>
+    int n = f_w(id,g)+f_l(id,g)
+    n>0 ? 100.0*f_w(id,g)/n : na
+f_percent(float x) => na(x) ? "-" : str.tostring(x,"0.0")+"%"
+f_stat(int id,int g) => f_percent(f_wr(id,g))+" ("+str.tostring(f_n(id,g))+")"
+f_profit(int id) => array.get(equity,id)
+f_timeStat(int w,int l,int d) =>
+    int n = w+l+d
+    float rate = w+l>0 ? 100.0*w/(w+l) : na
+    str.tostring(w)+"/"+str.tostring(l)+"/"+str.tostring(d)+" | "+f_percent(rate)+" ("+str.tostring(n)+")"
+f_bestExpiry() =>
+    int best = 0
+    float bestR = 0.0
+    for e = 1 to 5
+        int id = algoOffset+selectedMode*5+e-1
+        int n = f_n(id,0)
+        if f_testEnabled(id) and n>=100
+            float mean = f_profit(id)/n
+            if mean>bestR
+                bestR := mean
+                best := e
+    best==0 ? "-" : str.tostring(best)+" мин (история)"
+breakEven = 100.0/(1+payout/100.0)
+f_wrColor(float x) => na(x) ? baseText : x>=breakEven ? buyColor : sellColor
+f_profitColor(float x) => x>=0 ? buyColor : sellColor
+f_dir(int d) => d==1 ? "ВВЕРХ" : d==-1 ? "ВНИЗ" : "НЕЙТРАЛЬНО"
+f_dirColor(int d) => d==1 ? buyColor : d==-1 ? sellColor : baseText
+nMain = f_n(selected,0)
+wrMain = f_wr(selected,0)
+profitMain = f_profit(selected)
+lossMain = f_l(selected,0)
+winMain = f_w(selected,0)
+float pf = lossMain>0 ? winMain*payout/100.0/lossMain : na
+// Числовые показатели отчёта доступны в окне данных TradingView.
+// Они не рисуются поверх графика и не требуют оповещений.
+plot(nMain, "ОТЧЁТ | Сделки", display=display.data_window)
+plot(winMain, "ОТЧЁТ | Победы", display=display.data_window)
+plot(lossMain, "ОТЧЁТ | Поражения", display=display.data_window)
+plot(f_d(selected,0), "ОТЧЁТ | Ничьи", display=display.data_window)
+plot(wrMain, "ОТЧЁТ | Доля побед %", display=display.data_window)
+plot(breakEven, "ОТЧЁТ | Безубыточный порог %", display=display.data_window)
+plot(profitMain, "ОТЧЁТ | Чистый результат", display=display.data_window)
+plot(nMain>0 ? profitMain/nMain : na, "ОТЧЁТ | Среднее на сделку", display=display.data_window)
+plot(array.get(drawdown,selected), "ОТЧЁТ | Макс. просадка", display=display.data_window)
+plot(f_w(selected,1), "ОТЧЁТ | Победы вверх", display=display.data_window)
+plot(f_l(selected,1), "ОТЧЁТ | Поражения вверх", display=display.data_window)
+plot(f_wr(selected,1), "ОТЧЁТ | Доля побед вверх %", display=display.data_window)
+plot(f_w(selected,2), "ОТЧЁТ | Победы вниз", display=display.data_window)
+plot(f_l(selected,2), "ОТЧЁТ | Поражения вниз", display=display.data_window)
+plot(f_wr(selected,2), "ОТЧЁТ | Доля побед вниз %", display=display.data_window)
+plot(f_wr(selected,3), "ОТЧЁТ | Класс A %", display=display.data_window)
+plot(f_wr(selected,4), "ОТЧЁТ | Класс B %", display=display.data_window)
+plot(f_wr(selected,5), "ОТЧЁТ | Класс C %", display=display.data_window)
+plot(f_wr(selected,6), "ОТЧЁТ | Тренд %", display=display.data_window)
+plot(f_wr(selected,7), "ОТЧЁТ | Откат %", display=display.data_window)
+plot(f_wr(selected,8), "ОТЧЁТ | Разворот %", display=display.data_window)
+plot(f_wr(selected,9), "ОТЧЁТ | Пробой %", display=display.data_window)
+plot(f_n(selected,1), "ОТЧЁТ | Сделки вверх", display=display.data_window)
+plot(f_n(selected,2), "ОТЧЁТ | Сделки вниз", display=display.data_window)
+plot(f_n(selected,3), "ОТЧЁТ | Сделки класса A", display=display.data_window)
+plot(f_n(selected,4), "ОТЧЁТ | Сделки класса B", display=display.data_window)
+plot(f_n(selected,5), "ОТЧЁТ | Сделки класса C", display=display.data_window)
+plot(f_n(selected,6), "ОТЧЁТ | Сделки тренд", display=display.data_window)
+plot(f_n(selected,7), "ОТЧЁТ | Сделки откат", display=display.data_window)
+plot(f_n(selected,8), "ОТЧЁТ | Сделки разворот", display=display.data_window)
+plot(f_n(selected,9), "ОТЧЁТ | Сделки пробой", display=display.data_window)
+plot(useSplit ? f_wr(selected,10) : na, "ОТЧЁТ | Обучение %", display=display.data_window)
+plot(useSplit ? f_n(selected,10) : na, "ОТЧЁТ | Сделки обучения", display=display.data_window)
+plot(useSplit ? f_wr(selected,11) : na, "ОТЧЁТ | Проверка %", display=display.data_window)
+plot(useSplit ? f_n(selected,11) : na, "ОТЧЁТ | Сделки проверки", display=display.data_window)
+string status = "ОЖИДАНИЕ"
+if not supportedTF
+    status := "НУЖЕН МИНУТНЫЙ ТФ"
+else if not ready
+    status := "ПРОГРЕВ"
+else if not inTestWindow
+    status := "ВНЕ ТЕСТА"
+else if not minuteCoverage
+    status := "НЕТ ДАННЫХ М1"
+else if buySignal
+    status := "ВВЕРХ "+f_gradeText(bullGrade)
+else if sellSignal
+    status := "ВНИЗ "+f_gradeText(bearGrade)
+else if not sessionAllowed
+    status := "СЕССИЯ"
+else if useDateFilter and (time_close<startDate or time_close+expiration*60000>endDate)
+    status := "ДАТЫ"
+else if not volAllowed
+    status := "БЛОК ВОЛАТ."
+else if not allowOverlap and array.get(pending,selected)>0
+    status := "АКТИВНО"
+else if not na(array.get(lastSignal,selected)) and bar_index-array.get(lastSignal,selected)<=f_pause(selectedMode)
+    status := "ПАУЗА"
+else if mainMemoryBlock
+    status := "ПАМЯТЬ"
+else if not allowBuy and not allowSell
+    status := "СИГНАЛЫ ВЫКЛ."
+else if not (useTrend or usePullback or useReversal or useBreakout)
+    status := "МОДУЛИ ВЫКЛ."
+else if not barstate.isconfirmed
+    status := "ЖДЁМ ЗАКРЫТИЯ"
+else if not mainCandidate
+    status := bullScore==bearScore ? "ОЖИДАНИЕ" : f_directionBlock(selectedMode,bullScore>bearScore ? 1 : -1,isNew)
+
+// 20. Универсальная панель
+panelPosition = switch panelLocation
+    "Сверху справа" => position.top_right
+    "Сверху слева" => position.top_left
+    "Сверху по центру" => position.top_center
+    "Справа по центру" => position.middle_right
+    "Слева по центру" => position.middle_left
+    "По центру" => position.middle_center
+    "Снизу слева" => position.bottom_left
+    "Снизу по центру" => position.bottom_center
+    "Снизу справа" => position.bottom_right
+    => phone ? position.bottom_right : position.top_right
+var table panel = table.new(panelPosition,2,56,border_width=borderWidth,border_color=color.new(baseText,75))
+f_row(int r,string name,string value,color c,int sz) =>
+    color bg = color.new(baseBackground,math.min(100,panelTransparency+(r%2==0 ? 0 : 8)))
+    table.cell(panel,0,r,name,bgcolor=bg,text_color=baseText,text_size=sz,text_halign=text.align_left)
+    table.cell(panel,1,r,value,bgcolor=bg,text_color=c,text_size=sz,text_halign=text.align_right)
+    r+1
+f_addRow(int r,bool visible,string name,string value,color c) =>
+    int next = r
+    if visible
+        next := f_row(r,name,value,c,fontSize)
+    next
+f_testText(int id) => not f_testEnabled(id) ? "НЕ ТЕСТИРОВАЛОСЬ" : f_stat(id,0)+" | "+str.tostring(f_profit(id),"0.0")+" ед."
+f_qtext(int k,int g) =>
+    f_percent(f_qwr(k,g))+" ("+str.tostring(f_qn(k,g))+") | "+(f_qn(k,g)>0 ? str.tostring(f_qmean(k,g),"0.000") : "-")+" ед."
+f_qconfidence(int k,int g) =>
+    f_qdec(k,g)<quantMin ? "МАЛО СДЕЛОК" : f_percent(f_qlower(k,g))
+f_qstatgrade(int k,int g) =>
+    int n=f_qdec(k,g)
+    float wr=f_qwr(k,g)
+    float lo=f_qlower(k,g)
+    n<quantMin ? "МАЛО ДАННЫХ" : lo>breakEven ? "A" : wr>breakEven ? "B" : "C"
+if barstate.islast
+    table.clear(panel,0,0,1,55)
+    if showDashboard
+        int r = 0
+        if f_visible(rowHeader,true,true,true)
+            r := f_row(r,"СНАЙПЕР","V5.3",accentColor,headSize)
+        if panelPage!="Сравнение версий"
+            r := f_row(r,"ВЕРСИЯ",algorithm,accentColor,fontSize)
+        if panelPage=="Основная"
+            r := f_row(r,"ТЕСТЫ",str.tostring(array.size(enabledTests))+" / "+(useDateFilter ? "ДАТЫ" : str.tostring(historyDepth)),accentColor,fontSize)
+            r := f_addRow(r,f_visible(rowMode,true,true,true),"РЕЖИМ",f_modeText(selectedMode),accentColor)
+            r := f_addRow(r,f_visible(rowExpiration,false,true,true),"ЭКСП.",str.tostring(expiration)+" мин",baseText)
+            r := f_addRow(r,f_visible(rowStatus,true,true,true),"СТАТУС",status,buySignal ? buyColor : sellSignal ? sellColor : accentColor)
+            r := f_addRow(r,f_visible(rowMarket,false,true,true),"РЫНОК",marketRegime,baseText)
+            r := f_addRow(r,f_visible(rowScenario,false,true,true),"СЦЕНАРИЙ",f_engineText(bullScore>bearScore ? bullEngine : bearEngine),accentColor)
+            r := f_addRow(r,f_visible(rowScores,false,true,false),"ВВЕРХ/ВНИЗ",str.tostring(bullScore,"#")+"/"+str.tostring(bearScore,"#"),baseText)
+            r := f_addRow(r,f_visible(rowBuyScore,false,false,true),"БАЛЛЫ ВВЕРХ",str.tostring(bullScore,"0.0"),buyColor)
+            r := f_addRow(r,f_visible(rowSellScore,false,false,true),"БАЛЛЫ ВНИЗ",str.tostring(bearScore,"0.0"),sellColor)
+            r := f_addRow(r,f_visible(rowGrades,false,false,true),"КЛАСС ВВЕРХ/ВНИЗ",f_gradeText(bullGrade)+"/"+f_gradeText(bearGrade),accentColor)
+            r := f_addRow(r,f_visible(rowMTF,false,true,true),"Таймфреймы ВВЕРХ/ВНИЗ",not useMTF ? "ВЫКЛ." : str.tostring(mtfBullAll)+"/7 : "+str.tostring(mtfBearAll)+"/7",baseText)
+            r := f_addRow(r,f_visible(rowM1,true,true,true),"M1",f_dir(mtf1),f_dirColor(mtf1))
+            r := f_addRow(r,f_visible(rowM5,true,true,true),"M5",f_dir(mtf5),f_dirColor(mtf5))
+            r := f_addRow(r,f_visible(rowM15,true,true,true),"M15",f_dir(mtf15),f_dirColor(mtf15))
+            r := f_addRow(r,f_visible(rowM30,true,true,true),"M30",f_dir(mtf30),f_dirColor(mtf30))
+            r := f_addRow(r,f_visible(rowH1,true,true,true),"H1",f_dir(mtf60),f_dirColor(mtf60))
+            r := f_addRow(r,f_visible(rowH4,true,true,true),"H4",f_dir(mtf240),f_dirColor(mtf240))
+            r := f_addRow(r,f_visible(rowD1,true,true,true),"D1",f_dir(mtfD),f_dirColor(mtfD))
+            r := f_addRow(r,f_visible(rowADX,false,false,true),"ADX",str.tostring(adx,"0.0"),baseText)
+            r := f_addRow(r,f_visible(rowCHOP,false,false,true),"Боковик (CHOP)",str.tostring(chop,"0.0"),baseText)
+            r := f_addRow(r,f_visible(rowATR,false,false,true),"ВОЛАТ.",str.tostring(volatilityRatio,"0.00")+"x",baseText)
+            r := f_addRow(r,f_visible(rowRSI,false,false,false),"RSI",str.tostring(rsi,"0.0"),baseText)
+            r := f_addRow(r,f_visible(rowSession,false,false,false),"СЕССИЯ",not useSession ? "ВЫКЛ." : sessionAllowed ? "ОТКРЫТО" : "ЗАКРЫТО",baseText)
+            r := f_addRow(r,f_visible(rowTimer,true,true,true) and not na(activeEnd),"ТАЙМЕР",timerText,accentColor)
+            r := f_addRow(r,f_visible(rowEntry,false,true,true),"ВХОД",na(activeEntry) ? "-" : str.tostring(activeEntry,format.mintick),accentColor)
+            if showStats
+                r := f_addRow(r,f_visible(rowTrades,true,true,true),"СДЕЛКИ",str.tostring(nMain),baseText)
+                r := f_addRow(r,f_visible(rowWLD,true,true,true),"П/ПР/Н",str.tostring(winMain)+"/"+str.tostring(lossMain)+"/"+str.tostring(f_d(selected,0)),baseText)
+                r := f_addRow(r,f_visible(rowWins,false,false,false),"ПОБЕДА",str.tostring(winMain),buyColor)
+                r := f_addRow(r,f_visible(rowLosses,false,false,false),"ПОРАЖЕНИЕ",str.tostring(lossMain),sellColor)
+                r := f_addRow(r,f_visible(rowTies,false,false,false),"НИЧЬЯ",str.tostring(f_d(selected,0)),baseText)
+                r := f_addRow(r,f_visible(rowWinRate,true,true,true),"ДОЛЯ ПОБЕД",f_percent(wrMain),f_wrColor(wrMain))
+                r := f_addRow(r,f_visible(rowBuyWR,false,false,true),"ПОБЕДЫ ВВЕРХ",f_stat(selected,1),baseText)
+                r := f_addRow(r,f_visible(rowSellWR,false,false,true),"ПОБЕДЫ ВНИЗ",f_stat(selected,2),baseText)
+                r := f_addRow(r,f_visible(rowA,false,false,true),"КЛАСС A",f_stat(selected,3),baseText)
+                r := f_addRow(r,f_visible(rowB,false,false,true),"КЛАСС B",f_stat(selected,4),baseText)
+                r := f_addRow(r,f_visible(rowC,false,false,true),"КЛАСС C",f_stat(selected,5),baseText)
+                r := f_addRow(r,f_visible(rowTrendWR,false,false,false),"ТРЕНД",f_stat(selected,6),baseText)
+                r := f_addRow(r,f_visible(rowPullbackWR,false,false,false),"ОТКАТ",f_stat(selected,7),baseText)
+                r := f_addRow(r,f_visible(rowReversalWR,false,false,false),"РАЗВОРОТ",f_stat(selected,8),baseText)
+                r := f_addRow(r,f_visible(rowBreakoutWR,false,false,false),"ПРОБОЙ",f_stat(selected,9),baseText)
+                r := f_addRow(r,f_visible(rowProfit,false,true,true),"РЕЗУЛЬТАТ",str.tostring(profitMain,"0.00")+" ед.",f_profitColor(profitMain))
+                r := f_addRow(r,f_visible(rowBE,false,false,true),"БЕЗУБЫТ. %",f_percent(breakEven),baseText)
+                r := f_addRow(r,f_visible(rowExpectancy,false,false,false),"СРЕДНЕЕ НА СДЕЛКУ",nMain>0 ? str.tostring(profitMain/nMain,"0.000") : "-",baseText)
+                r := f_addRow(r,f_visible(rowDrawdown,false,false,true),"МАКС. ПРОСАДКА",str.tostring(array.get(drawdown,selected),"0.00")+" ед.",color.orange)
+                r := f_addRow(r,f_visible(rowStreaks,false,false,false),"СЕРИИ",str.tostring(array.get(maxWinStreak,selected))+"/"+str.tostring(array.get(maxLossStreak,selected)),baseText)
+                r := f_addRow(r,f_visible(rowPF,false,false,true),"КОЭФ. ПРИБЫЛИ",na(pf) ? (winMain>0 ? "∞" : "-") : str.tostring(pf,"0.00"),baseText)
+                r := f_addRow(r,f_visible(rowQueue,false,false,false),"ОЧЕРЕДЬ/ПРОПУСКИ",str.tostring(array.get(pending,selected))+"/"+str.tostring(array.get(skipped,selected)),baseText)
+            r := f_addRow(r,f_visible(rowCooldown,false,false,false),"ПАУЗА",str.tostring(f_pause(selectedMode)),baseText)
+            if rowResearch
+                r := f_row(r,"ИССЛ. ЭКСП.",f_bestExpiry(),accentColor,fontSize)
+            r := f_addRow(r,f_visible(rowMemory,false,false,true),"ПАМЯТЬ",useMemory ? "ВКЛ." : memoryActive ? "НАБЛЮДЕНИЕ" : "ВЫКЛ.",accentColor)
+        else if showStats
+            if panelPage=="Исследование сигналов"
+                r := f_row(r,"ИССЛЕДОВАНИЕ",str.tostring(expiration)+" мин / "+quantView,accentColor,headSize)
+                r := f_row(r,"АКТИВ / ТФ",syminfo.ticker+" / "+timeframe.period,accentColor,fontSize)
+                if quantView=="Направления"
+                    for k=0 to 5
+                        r := f_row(r,f_qname(k)+" ↑",f_qtext(k,9),f_wrColor(f_qwr(k,9)),fontSize)
+                        r := f_row(r,f_qname(k)+" ↓",f_qtext(k,10),f_wrColor(f_qwr(k,10)),fontSize)
+                else if quantView=="Причины отказа"
+                    for j=0 to 14
+                        if f_qn(5,15+j)>0
+                            r := f_row(r,f_qreasonName(j),f_qtext(5,15+j),f_wrColor(f_qwr(5,15+j)),fontSize)
+                    r := f_row(r,"УЧЁТ","ПЕРВАЯ ПРИЧИНА",baseText,fontSize)
+                else if quantView=="Статистические классы"
+                    for k=0 to 3
+                        for side=0 to 1
+                            string nm=f_qname(k)+(side==0 ? " ↑" : " ↓")
+                            r := f_row(r,nm,f_qstatgrade(k,11+side)+" | "+f_qtext(k,11+side),baseText,fontSize)
+                            r := f_row(r,"ПРОВЕРКА "+nm,f_qtext(k,13+side),f_wrColor(f_qwr(k,13+side)),fontSize)
+                    r := f_row(r,"КЛАССЫ","ТОЛЬКО ИССЛЕДОВАНИЕ",accentColor,fontSize)
+                else if quantView=="Сценарии"
+                    for k=0 to QN-1
+                        r := f_row(r,f_qname(k),f_qtext(k,0),f_wrColor(f_qwr(k,0)),fontSize)
+                    r := f_row(r,"РЕЗУЛЬТАТ/СДЕЛКУ","на наблюдение",baseText,fontSize)
+                    r := f_row(r,"МИН. ВЫБОРКА",str.tostring(quantMin),baseText,fontSize)
+                else if quantView=="Контекст" or quantView=="Классы"
+                    int firstGroup=quantView=="Контекст" ? 1 : 4
+                    for g=firstGroup to firstGroup+2
+                        string gn=g==1 ? "ТРЕНД" : g==2 ? "БОКОВИК" : g==3 ? "ПРОЧЕЕ" : g==4 ? "A" : g==5 ? "B" : "C"
+                        r := f_row(r,"ПРИНЯТЫЕ "+gn,f_qtext(4,g),f_wrColor(f_qwr(4,g)),fontSize)
+                        r := f_row(r,"ОТКЛОНЁННЫЕ "+gn,f_qtext(5,g),f_wrColor(f_qwr(5,g)),fontSize)
+                        r := f_row(r,"ПРИНЯТЫЕ: НИЖ. 95%",f_qconfidence(4,g),baseText,fontSize)
+                else
+                    r := f_row(r,"ОБУЧЕНИЕ / ПРОВЕРКА",na(qObservedSplit) ? "-" : str.format_time(qObservedSplit,"dd.MM HH:mm","Etc/UTC"),accentColor,fontSize)
+                    for k=0 to 3
+                        r := f_row(r,f_qname(k)+" ОБУЧ.",f_qtext(k,7),baseText,fontSize)
+                        r := f_row(r,f_qname(k)+" НИЖ. 95%",f_qconfidence(k,7),baseText,fontSize)
+                        r := f_row(r,f_qname(k)+" ПРОВ.",f_qtext(k,8),f_wrColor(f_qwr(k,8)),fontSize)
+                    r := f_row(r,"ВЫБОР НА ОБУЧЕНИИ",not qFrozen ? "ЖДЁМ ПРОВЕРКИ" : qChosen<0 ? "НЕТ ПРЕИМУЩЕСТВА" : f_qname(qChosen),accentColor,fontSize)
+                    if qChosen>=0
+                        r := f_row(r,"ПРОВЕРКА ВЫБОРА",f_qtext(qChosen,8),baseText,fontSize)
+                int totalQSkip=0
+                for k=0 to QN-1
+                    totalQSkip+=array.get(qskip,k)
+                r := f_row(r,"ПРОПУСКИ ИССЛ.",str.tostring(totalQSkip),baseText,fontSize)
+                r := f_row(r,"НАЧАЛО UTC",na(actualStart) ? "-" : str.format_time(actualStart,"dd.MM HH:mm","Etc/UTC"),baseText,fontSize)
+                r := f_row(r,"ПОТОКИ ИССЛ.","8 / ВИРТУАЛЬНЫЕ",accentColor,fontSize)
+            else if panelPage=="Сравнение версий"
+                r := f_row(r,"СРАВНЕНИЕ",f_modeText(selectedMode)+" "+str.tostring(expiration)+" мин",accentColor,headSize)
+                for variant = 0 to 1
+                    int id = variant*20+selected%20
+                    string ver = variant==0 ? "4.3" : "4.4"
+                    r := f_row(r,ver,f_testText(id),f_profitColor(f_profit(id)),fontSize)
+                    r := f_row(r,ver+" РЕЗ./СДЕЛКУ",f_n(id,0)>0 ? str.tostring(f_profit(id)/f_n(id,0),"0.000") : "-",baseText,fontSize)
+                    if useSplit
+                        r := f_row(r,ver+" ОБУЧ.",f_stat(id,10),baseText,fontSize)
+                        r := f_row(r,ver+" ПРОВ.",f_stat(id,11),baseText,fontSize)
+                        r := f_row(r,ver+" ПРОВ. РЕЗУЛЬТАТ",str.tostring(f_w(id,11)*payout/100.0-f_l(id,11),"0.00"),baseText,fontSize)
+                r := f_row(r,"ПЕРИОД",useDateFilter ? "ФИКСИР." : "ГЛУБИНА",accentColor,fontSize)
+                r := f_row(r,"НАЧАЛО UTC",na(actualStart) ? "-" : str.format_time(actualStart,"dd.MM HH:mm","Etc/UTC"),baseText,fontSize)
+            else if panelPage=="Отчёт"
+                r := f_row(r,"ОТЧЁТ V5.2","РАСЧЁТНЫЕ ДАННЫЕ",accentColor,headSize)
+                r := f_row(r,"АКТИВ / ТФ",syminfo.ticker+" / "+timeframe.period,baseText,fontSize)
+                r := f_row(r,"АЛГОРИТМ",algorithm,baseText,fontSize)
+                r := f_row(r,"РЕЖИМ",f_modeText(selectedMode),baseText,fontSize)
+                r := f_row(r,"ЭКСПИРАЦИЯ",str.tostring(expiration)+" мин",baseText,fontSize)
+                r := f_row(r,"СТАТУС",status,buySignal ? buyColor : sellSignal ? sellColor : accentColor,fontSize)
+                r := f_row(r,"СОСТОЯНИЕ РЫНКА",marketRegime,baseText,fontSize)
+                r := f_row(r,"СДЕЛКИ",str.tostring(nMain),baseText,fontSize)
+                r := f_row(r,"ПОБЕДЫ / ПОРАЖЕНИЯ / НИЧЬИ",str.tostring(winMain)+" / "+str.tostring(lossMain)+" / "+str.tostring(f_d(selected,0)),baseText,fontSize)
+                r := f_row(r,"ДОЛЯ ПОБЕД",f_percent(wrMain),f_wrColor(wrMain),fontSize)
+                r := f_row(r,"БЕЗУБЫТОЧНЫЙ ПОРОГ",f_percent(breakEven),baseText,fontSize)
+                r := f_row(r,"ЧИСТЫЙ РЕЗУЛЬТАТ",str.tostring(profitMain,"0.00")+" ед.",f_profitColor(profitMain),fontSize)
+                r := f_row(r,"СРЕДНЕЕ НА СДЕЛКУ",nMain>0 ? str.tostring(profitMain/nMain,"0.000")+" ед." : "-",baseText,fontSize)
+                r := f_row(r,"МАКС. ПРОСАДКА",str.tostring(array.get(drawdown,selected),"0.00")+" ед.",color.orange,fontSize)
+                r := f_row(r,"КОЭФ. ПРИБЫЛИ",na(pf) ? (winMain>0 ? "∞" : "-") : str.tostring(pf,"0.00"),baseText,fontSize)
+                r := f_row(r,"ВВЕРХ: ПОБЕДЫ / ПОРАЖЕНИЯ",str.tostring(f_w(selected,1))+" / "+str.tostring(f_l(selected,1)),buyColor,fontSize)
+                r := f_row(r,"ВВЕРХ: ДОЛЯ ПОБЕД",f_stat(selected,1),f_wrColor(f_wr(selected,1)),fontSize)
+                r := f_row(r,"ВНИЗ: ПОБЕДЫ / ПОРАЖЕНИЯ",str.tostring(f_w(selected,2))+" / "+str.tostring(f_l(selected,2)),sellColor,fontSize)
+                r := f_row(r,"ВНИЗ: ДОЛЯ ПОБЕД",f_stat(selected,2),f_wrColor(f_wr(selected,2)),fontSize)
+                r := f_row(r,"КЛАСС A",f_stat(selected,3),f_wrColor(f_wr(selected,3)),fontSize)
+                r := f_row(r,"КЛАСС B",f_stat(selected,4),f_wrColor(f_wr(selected,4)),fontSize)
+                r := f_row(r,"КЛАСС C",f_stat(selected,5),f_wrColor(f_wr(selected,5)),fontSize)
+                r := f_row(r,"ТРЕНД",f_stat(selected,6),f_wrColor(f_wr(selected,6)),fontSize)
+                r := f_row(r,"ОТКАТ",f_stat(selected,7),f_wrColor(f_wr(selected,7)),fontSize)
+                r := f_row(r,"РАЗВОРОТ",f_stat(selected,8),f_wrColor(f_wr(selected,8)),fontSize)
+                r := f_row(r,"ПРОБОЙ",f_stat(selected,9),f_wrColor(f_wr(selected,9)),fontSize)
+                r := f_row(r,"АКТИВНЫЕ / ПРОПУЩЕННЫЕ",str.tostring(array.get(pending,selected))+" / "+str.tostring(array.get(skipped,selected)),baseText,fontSize)
+                if useSplit
+                    r := f_row(r,"ОБУЧЕНИЕ",f_stat(selected,10),baseText,fontSize)
+                    r := f_row(r,"ПРОВЕРКА",f_stat(selected,11),baseText,fontSize)
+                    r := f_row(r,"РЕЗУЛЬТАТ ПРОВЕРКИ",str.tostring(f_w(selected,11)*payout/100.0-f_l(selected,11),"0.00")+" ед.",baseText,fontSize)
+                else
+                    r := f_row(r,"ОБУЧЕНИЕ / ПРОВЕРКА","НЕ ВКЛЮЧЕНО",baseText,fontSize)
+                r := f_row(r,"ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                r := f_row(r,"ТИП ДАННЫХ","ВИРТУАЛЬНЫЙ ТЕСТ",accentColor,fontSize)
+            else if panelPage=="Время"
+                r := f_row(r,"ВРЕМЯ СИГНАЛА",sessionTimezone,accentColor,headSize)
+                r := f_row(r,"ЧАС UTC/ЗОНА","П/ПР/Н | % побед (всего)",baseText,fontSize)
+                for h=0 to 23
+                    int ix=selected*24+h
+                    r := f_row(r,str.tostring(h,"00")+":00",f_timeStat(array.get(hourWins,ix),array.get(hourLosses,ix),array.get(hourTies,ix)),baseText,fontSize)
+                r := f_row(r,"ДНИ НЕДЕЛИ","П/ПР/Н | % побед (всего)",accentColor,fontSize)
+                for d=0 to 6
+                    int ix=selected*7+d
+                    string dayName=d==0 ? "ВОСКРЕСЕНЬЕ" : d==1 ? "ПОНЕДЕЛЬНИК" : d==2 ? "ВТОРНИК" : d==3 ? "СРЕДА" : d==4 ? "ЧЕТВЕРГ" : d==5 ? "ПЯТНИЦА" : "СУББОТА"
+                    r := f_row(r,dayName,f_timeStat(array.get(weekdayWins,ix),array.get(weekdayLosses,ix),array.get(weekdayTies,ix)),baseText,fontSize)
+                r := f_row(r,"ПРИМЕЧАНИЕ","Время появления сигнала; только расчётный тест",accentColor,fontSize)
+            else if panelPage=="Режимы"
+                r := f_row(r,"РЕЖИМ",str.tostring(expiration)+" мин",accentColor,headSize)
+                for m = 0 to 3
+                    int id = algoOffset+m*5+expiration-1
+                    r := f_row(r,f_modeText(m),f_testText(id),(f_testEnabled(id) ? f_profitColor(f_profit(id)) : baseText),fontSize)
+            else if panelPage=="Экспирации"
+                r := f_row(r,"ЭКСП.",f_modeText(selectedMode),accentColor,headSize)
+                for e = 1 to 5
+                    int id = algoOffset+selectedMode*5+e-1
+                    r := f_row(r,str.tostring(e)+" мин",f_testText(id),(f_testEnabled(id) ? f_profitColor(f_profit(id)) : baseText),fontSize)
+            else if panelPage=="Сценарии"
+                r := f_row(r,"СЦЕНАРИЙ",f_modeText(selectedMode)+" "+str.tostring(expiration)+" мин",accentColor,headSize)
+                for e = 0 to 3
+                    r := f_row(r,f_engineText(e),f_stat(selected,6+e),f_wrColor(f_wr(selected,6+e)),fontSize)
+                r := f_row(r,"ВСЕГО",f_stat(selected,0),f_wrColor(wrMain),fontSize)
+            else if panelPage=="Память"
+                r := f_row(r,"ПАМЯТЬ",useMemory ? "ВКЛ." : memoryActive ? "НАБЛЮДЕНИЕ" : "ВЫКЛ.",accentColor,headSize)
+                for e = 0 to 3
+                    int k = f_memKey(selected,e,1)
+                    int n = array.get(memWins,k)+array.get(memLosses,k)
+                    float wr = f_memWR(selected,e,1)
+                    r := f_row(r,f_engineText(e)+(isNew and newMemory ? " вверх" : ""),f_percent(wr)+" ("+str.tostring(n)+")",f_wrColor(wr),fontSize)
+                    if isNew and newMemory
+                        int ks = f_memKey(selected,e,-1)
+                        int ns = array.get(memWins,ks)+array.get(memLosses,ks)
+                        float ws = f_memWR(selected,e,-1)
+                        r := f_row(r,f_engineText(e)+" вниз",f_percent(ws)+" ("+str.tostring(ns)+")",f_wrColor(ws),fontSize)
+                r := f_row(r,"ОКНО ПАМЯТИ",str.tostring(memoryLength),baseText,fontSize)
+            else
+                int fromMode = scopeFull ? 0 : pageMode
+                int toMode = scopeFull ? 3 : pageMode
+                for m = fromMode to toMode
+                    for e = 1 to 5
+                        int id = algoOffset+m*5+e-1
+                        r := f_row(r,f_modeText(m)+" "+str.tostring(e)+" мин",f_testText(id),(f_testEnabled(id) ? f_profitColor(f_profit(id)) : baseText),fontSize)
+            r := f_row(r,"ТЕСТЫ",str.tostring(array.size(enabledTests))+" / "+(useDateFilter ? "ДАТЫ" : str.tostring(historyDepth)),accentColor,fontSize)
+            r := f_row(r,"БЕЗУБЫТ. %",f_percent(breakEven),baseText,fontSize)
+
+// 21. Уведомления по торговым сигналам (не нужны для страницы отчёта)
+buyAlert = alertsEnabled and alertBuy and buySignal and f_alertGrade(bullGrade)
+sellAlert = alertsEnabled and alertSell and sellSignal and f_alertGrade(bearGrade)
+alertcondition(buyAlert,title="СНАЙПЕР ВВЕРХ",message="SNIPER V5.3 | ВВЕРХ | {{ticker}}")
+alertcondition(sellAlert,title="СНАЙПЕР ВНИЗ",message="SNIPER V5.3 | ВНИЗ | {{ticker}}")
+if buyAlert
+    alert("СНАЙПЕР V5.2 | ВВЕРХ | "+syminfo.ticker+" | "+f_gradeText(bullGrade)+" | "+str.tostring(bullScore,"0.0")+" | "+f_engineText(bullEngine)+" | "+str.tostring(expiration)+" мин",alert.freq_once_per_bar_close)
+if sellAlert
+    alert("СНАЙПЕР V5.2 | ВНИЗ | "+syminfo.ticker+" | "+f_gradeText(bearGrade)+" | "+str.tostring(bearScore,"0.0")+" | "+f_engineText(bearEngine)+" | "+str.tostring(expiration)+" мин",alert.freq_once_per_bar_close)
