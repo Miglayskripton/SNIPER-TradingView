@@ -2,61 +2,62 @@
 indicator("SNIPER V5.3 | МУЛЬТИТАЙМФРЕЙМЫ", shorttitle="SNIPER V5.3", overlay=true, max_labels_count=500, max_lines_count=20)
 
 // SNIPER V5.3: адаптивная оценка волатильности и рыночного режима для разных инструментов.
+// SNIPER M1 FAST: мягко учитывает направление M5/M15 и защищает от позднего входа.
 // Это индикатор сигналов и статистики, не автоторговля.
 // Оптимизация для мобильного TradingView: по умолчанию отчёт, лёгкая нагрузка, 500 свечей; 8 исследовательских потоков выключены.
 // 01. Основные настройки
 const string g1 = "01. ОСНОВНЫЕ НАСТРОЙКИ"
-mode = input.string("БЫСТРЫЙ", "Режим торговли", options=["БЫСТРЫЙ", "СБАЛАНСИРОВАННЫЙ", "СТРОГИЙ"], group=g1,
+mode = input.string("БЫСТРЫЙ", "Режим торговли", options=["БЫСТРЫЙ", "СБАЛАНСИРОВАННЫЙ", "СТРОГИЙ", "SNIPER M1 FAST"], group=g1,
      tooltip="БЫСТРЫЙ: больше возможностей, мягче подтверждение. СБАЛАНСИРОВАННЫЙ: средний отбор. СТРОГИЙ: максимальное подтверждение. Режимы не гарантируют прибыль.")
 expiration = input.int(1, "Экспирация, минут", minval=1, maxval=5, group=g1)
-cooldown = input.int(2, "Пауза, баров", minval=0, maxval=100, group=g1)
-smartCooldown = input.bool(true, "Адаптивная пауза", group=g1)
+cooldown = 2
+smartCooldown = true
 allowBuy = input.bool(true, "Разрешить вверх", group=g1)
 allowSell = input.bool(true, "Разрешить вниз", group=g1)
-allowOverlap = input.bool(false, "Одновременные сделки", group=g1)
+allowOverlap = false
 const string gp = "00. ПРОИЗВОДИТЕЛЬНОСТЬ"
 loadMode = input.string("Лёгкий", "Нагрузка", options=["Авто", "Лёгкий", "Стандартный", "Полный"], group=gp)
 historyDepth = input.int(500, "Глубина теста, свечей", options=[500,1000,2000,3000,5000], group=gp)
 testOffset = input.int(0, "Смещение теста, свечей", minval=0, maxval=50000, step=500, group=gp,
      tooltip="0 — последние свечи; 500 — предыдущий участок; 1000 — ещё более старый участок. При включённом периоде по датам смещение не применяется.")
-standardScope = input.string("Экспирации", "Стандартный: сравнение", options=["Экспирации", "Режимы"], group=gp)
+standardScope = "Экспирации"
 const string gx = "10. НОВЫЙ АЛГОРИТМ И СРАВНЕНИЕ"
 algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4", "V4.5"], group=gx)
-newTrend = input.bool(true, "Тренд 3.0", group=gx)
-newPull = input.bool(true, "Откат 3.0", group=gx)
-newReversal = input.bool(true, "Разворот 3.0", group=gx)
-newBreakout = input.bool(true, "Защита от ложных пробоев", group=gx)
-newGrade = input.bool(true, "Оценка классов 5.0", group=gx)
-newRegime = input.bool(true, "Состояние рынка 2.0", group=gx)
-newEntry = input.bool(true, "Защита входа", group=gx)
-newMemory = input.bool(true, "Память 3.0: отдельно вверх и вниз", group=gx)
-entryATR = input.float(1.25, "Вход: максимум от ЭМА9 в АТР", minval=0.1, step=0.05, group=gx)
-useSplit = input.bool(false, "Разделить историю на обучение и проверку", group=gx)
-splitDate = input.time(timestamp("01 Dec 2026 12:00 +0000"), "Начало проверки (UTC)", group=gx)
+newTrend = true
+newPull = true
+newReversal = true
+newBreakout = true
+newGrade = true
+newRegime = true
+newEntry = true
+newMemory = true
+entryATR = 1.25
+useSplit = false
+splitDate = timestamp("01 Dec 2026 12:00 +0000")
 // 11. Исследование служит только диагностике и не меняет сигналы графика.
 const string gq = "11. ИССЛЕДОВАНИЕ СИГНАЛОВ"
-quantView = input.string("Сценарии", "Раздел исследования", options=["Сценарии", "Контекст", "Классы", "Обучение и проверка", "Направления", "Причины отказа", "Статистические классы"], group=gq)
-quantAutoSplit = input.bool(true, "Автоматическое разделение", group=gq)
-quantTrainPct = input.int(70, "Доля обучения, %", minval=50, maxval=85, group=gq)
-quantMin = input.int(50, "Минимум решающих исходов", minval=10, maxval=500, group=gq)
-quantSplit = input.time(timestamp("01 Dec 2026 12:00 +0000"), "Исследование: начало проверки (UTC)", group=gq)
-quantFixed = input.bool(false, "Исследование: фиксированный период (даты раздела 08)", group=gq)
-runDeepResearch = input.bool(false, "Запускать 8 потоков глубокого исследования (нагружает график)", group=gq)
+quantView = "Сценарии"
+quantAutoSplit = true
+quantTrainPct = 70
+quantMin = 50
+quantSplit = timestamp("01 Dec 2026 12:00 +0000")
+quantFixed = false
+runDeepResearch = false
 ru = true
 f_lang(string a, string b) => ru ? a : b
 // Три режима используют разные уровни отбора; адаптация параметров включена отдельно.
-selectedMode = mode == "БЫСТРЫЙ" ? 0 : mode == "СБАЛАНСИРОВАННЫЙ" ? 1 : 2
+selectedMode = (mode == "SNIPER M1 FAST" or mode == "БЫСТРЫЙ") ? 0 : mode == "СБАЛАНСИРОВАННЫЙ" ? 1 : 2
 
 // 02. Устройство
 const string g2 = "02. ПРОФИЛЬ УСТРОЙСТВА"
-device = input.string("Телефон", "Устройство", options=["Телефон", "Планшет", "Компьютер", "Свой"], group=g2)
-showDashboard = input.bool(true, "Панель", group=g2)
-customSizes = input.bool(false, "Ручной размер", group=g2)
-customPanelSize = input.int(9, "Размер текста", minval=5, maxval=36, group=g2)
-customHeaderSize = input.int(10, "Размер заголовка", minval=5, maxval=36, group=g2)
-customSignalSize = input.int(9, "Размер вверх / вниз", minval=5, maxval=30, group=g2)
-customResultSize = input.int(7, "Размер побед / поражений", minval=5, maxval=30, group=g2)
-panelLocation = input.string("По профилю", "Положение", options=["По профилю", "Сверху справа", "Сверху слева", "Сверху по центру", "Справа по центру", "Слева по центру", "По центру", "Снизу справа", "Снизу слева", "Снизу по центру"], group=g2)
+device = "Телефон"
+showDashboard = true
+customSizes = false
+customPanelSize = 9
+customHeaderSize = 10
+customSignalSize = 9
+customResultSize = 7
+panelLocation = "По профилю"
 phone = device == "Телефон"
 tablet = device == "Планшет"
 manualLayout = customSizes or device == "Свой"
@@ -67,155 +68,154 @@ resultSize = manualLayout ? customResultSize : phone ? 6 : tablet ? 8 : 10
 
 // 03. Классы
 const string g3 = "03. КЛАССЫ СИГНАЛОВ"
-thresholdA = input.int(80, "Порог A", minval=1, maxval=100, group=g3)
-thresholdB = input.int(65, "Порог B", minval=1, maxval=100, group=g3)
-thresholdC = input.int(50, "Порог C", minval=1, maxval=100, group=g3)
-enableA = input.bool(true, "Класс A", group=g3)
-enableB = input.bool(true, "Класс B", group=g3)
-enableC = input.bool(true, "Класс C", group=g3)
-minDifference = input.int(10, "Перевес вверх / вниз", minval=1, maxval=100, group=g3)
+thresholdA = 80
+thresholdB = 65
+thresholdC = 50
+enableA = true
+enableB = true
+enableC = true
+minDifference = 10
 f_grade(float s) => s >= thresholdA ? 3 : s >= thresholdB ? 2 : s >= thresholdC ? 1 : 0
 f_gradeText(int g) => g == 3 ? "A" : g == 2 ? "B" : g == 1 ? "C" : "-"
-f_modeText(int m) => m == 0 ? "БЫСТРЫЙ" : m == 1 ? "СБАЛАНСИРОВАННЫЙ" : "СТРОГИЙ"
+f_modeText(int m) => mode == "SNIPER M1 FAST" and m == 0 ? "SNIPER M1 FAST" : m == 0 ? "БЫСТРЫЙ" : m == 1 ? "СБАЛАНСИРОВАННЫЙ" : "СТРОГИЙ"
 f_engineText(int e) => e == 0 ? "ТРЕНД" : e == 1 ? "ОТКАТ" : e == 2 ? "РАЗВОРОТ" : e == 3 ? "ПРОБОЙ" : "-"
 
 // 04. Фильтры
 const string g4 = "04. ТОРГОВЫЕ ФИЛЬТРЫ"
-useMTF = input.bool(true, "Таймфреймы", group=g4)
-useADX = input.bool(true, "ADX", group=g4)
-adxMinimum = input.float(12, "ADX минимум", minval=1, group=g4)
-adxTrend = input.float(20, "ADX тренд", minval=1, group=g4)
-useVolatility = input.bool(true, "Волатильность", group=g4)
-minVolatility = input.float(0.55, "ATR минимум", minval=0.1, group=g4)
-maxVolatility = input.float(2.0, "ATR максимум", minval=0.1, group=g4)
-useImpulse = input.bool(true, "Защита от импульсов", group=g4)
-impulseATR = input.float(1.5, "Импульс в ATR", minval=0.1, group=g4)
-impulseBars = input.int(2, "Пауза после импульса", minval=0, maxval=20, group=g4)
-useChop = input.bool(true, "Защита от боковика", group=g4)
-chopLength = input.int(14, "Период CHOP", minval=2, maxval=200, group=g4)
-chopLimit = input.float(65, "Максимум CHOP", minval=1, maxval=100, group=g4)
-useNoise = input.bool(true, "Качество свечи", group=g4)
-minimumBody = input.float(0.20, "Минимум тела", minval=0, maxval=1, group=g4)
-useOverextension = input.bool(true, "Защита от позднего входа", group=g4)
-maxDistance = input.float(2.0, "Удаление от EMA в ATR", minval=0.1, group=g4)
-useSession = input.bool(false, "Фильтр сессии", group=g4)
-tradeSession = input.session("0700-2100", "Сессия", group=g4)
-sessionTimezone = input.string("Etc/UTC", "Часовой пояс", options=["Etc/UTC", "Europe/London", "Europe/Berlin", "Europe/Moscow", "America/New_York", "Asia/Tokyo"], group=g4)
-adaptiveTF = input.bool(false, "Адаптация к таймфрейму (эксперимент)", group=g4)
-adaptiveInstrument = input.bool(true, "Автоподстройка под инструмент", group=g4,
-     tooltip="Подстраивает границы волатильности и определение тренда по недавней истории текущего инструмента.")
-adaptiveLookback = input.int(200, "Окно адаптации, свечей", minval=80, maxval=1000, group=g4)
-scenarioFilters = input.bool(false, "Раздельные фильтры сценариев (эксперимент)", group=g4)
-useFalseProtection = input.bool(true, "Защита от ложных сигналов", group=g4)
-maxCandleATR = input.float(2.2, "Максимум диапазона свечи в ATR", minval=0.1, step=0.1, group=g4)
-maxOppositeWick = input.float(0.40, "Максимум противоположной тени", minval=0, maxval=1, step=0.05, group=g4)
-useSmartEntry = input.bool(true, "Умный вход 2.0", group=g4)
-minBodyATR = input.float(0.12, "Минимум тела в ATR", minval=0, step=0.02, group=g4)
+useMTF = true
+useADX = true
+adxMinimum = 12
+adxTrend = 20
+useVolatility = true
+minVolatility = 0.55
+maxVolatility = 2.0
+useImpulse = true
+impulseATR = 1.5
+impulseBars = 2
+useChop = true
+chopLength = 14
+chopLimit = 65
+useNoise = true
+minimumBody = 0.20
+useOverextension = true
+maxDistance = 2.0
+useSession = false
+tradeSession = "0700-2100"
+sessionTimezone = "Etc/UTC"
+adaptiveTF = false
+adaptiveInstrument = true
+adaptiveLookback = 200
+scenarioFilters = false
+useFalseProtection = true
+maxCandleATR = 2.2
+maxOppositeWick = 0.40
+useSmartEntry = true
+minBodyATR = 0.12
 
 // 05. Модули
 const string g5 = "05. ТОРГОВЫЕ МОДУЛИ"
-gradeV43 = input.bool(false, "Оценка классов 4.0 (эксперимент)", group=g5)
-useTrend = input.bool(true, "Модуль тренда", group=g5)
-usePullback = input.bool(true, "Модуль отката", group=g5)
-useReversal = input.bool(true, "Модуль разворота", group=g5)
-useBreakout = input.bool(true, "Модуль пробоя", group=g5)
-useRetest = input.bool(true, "Повторный тест пробитого уровня", group=g5)
-retestBars = input.int(5, "Окно повторного теста, баров", minval=1, maxval=10, group=g5)
-retestToleranceATR = input.float(0.15, "Допуск касания уровня, ATR", minval=0.05, maxval=0.5, step=0.05, group=g5)
-useStructure = input.bool(true, "Структура рынка", group=g5)
-useLiquidity = input.bool(true, "Поиск ликвидности", group=g5)
-useMomentum = input.bool(true, "Модуль импульса", group=g5)
-useTrap = input.bool(true, "Поиск ловушек", group=g5)
-useRSI = input.bool(true, "Модуль относительной силы (RSI)", group=g5)
-useRegime = input.bool(true, "Адаптация к состоянию рынка", group=g5)
-pivotLength = input.int(3, "Глубина структуры", minval=2, maxval=20, group=g5)
-liquidityLength = input.int(10, "Период ликвидности", minval=3, maxval=100, group=g5)
-breakoutLength = input.int(12, "Период пробоя", minval=3, maxval=100, group=g5)
-pullbackATR = input.float(0.35, "Допуск отката ATR", minval=0, step=0.05, group=g5)
+gradeV43 = false
+useTrend = true
+usePullback = true
+useReversal = true
+useBreakout = true
+useRetest = true
+retestBars = 5
+retestToleranceATR = 0.15
+useStructure = true
+useLiquidity = true
+useMomentum = true
+useTrap = true
+useRSI = true
+useRegime = true
+pivotLength = 3
+liquidityLength = 10
+breakoutLength = 12
+pullbackATR = 0.35
 
 // 06. Панель
 // Страница «Отчёт» показывает статистику прямо на графике и не использует оповещения.
 const string g6 = "06. ПОКАЗАТЕЛИ ПАНЕЛИ"
 panelPage = input.string("Отчёт", "Страница панели", options=["Основная", "Отчёт", "Время", "Режимы", "Экспирации", "Сценарии", "Память", "Все 20 тестов", "Сравнение версий", "Исследование сигналов"], group=g6)
-fullPageMode = input.string("A+B+C", "Все тесты: режим для страницы", options=["A+B+C","A+B","Строгий A+B","Только A"], group=g6)
-customRows = input.bool(false, "Ручной выбор показателей", group=g6)
-rowHeader = input.bool(true, "Заголовок", group=g6)
-rowMode = input.bool(true, "Режим", group=g6)
-rowExpiration = input.bool(false, "Экспирация", group=g6)
-rowStatus = input.bool(true, "Статус", group=g6)
-rowMarket = input.bool(false, "Рынок", group=g6)
-rowScenario = input.bool(false, "Сценарий", group=g6)
-rowScores = input.bool(true, "Баллы вверх / вниз", group=g6)
-rowBuyScore = input.bool(false, "Баллы вверх отдельно", group=g6)
-rowSellScore = input.bool(false, "Баллы вниз отдельно", group=g6)
-rowGrades = input.bool(false, "Классы вверх / вниз", group=g6)
-rowMTF = input.bool(false, "Таймфреймы", group=g6)
-rowM1 = input.bool(true, "M1", group=g6)
-rowM5 = input.bool(true, "M5", group=g6)
-rowM15 = input.bool(true, "M15", group=g6)
-rowM30 = input.bool(true, "M30", group=g6)
-rowH1 = input.bool(true, "H1", group=g6)
-rowH4 = input.bool(true, "H4", group=g6)
-rowD1 = input.bool(true, "D1", group=g6)
-rowADX = input.bool(false, "ADX", group=g6)
-rowCHOP = input.bool(false, "Боковик (CHOP)", group=g6)
-rowATR = input.bool(false, "Волатильность", group=g6)
-rowRSI = input.bool(false, "RSI", group=g6)
-rowSession = input.bool(false, "Сессия", group=g6)
-rowTrades = input.bool(true, "Сделки", group=g6)
-rowWLD = input.bool(true, "П/ПР/Н", group=g6)
-rowWins = input.bool(false, "Победы", group=g6)
-rowLosses = input.bool(false, "Поражения", group=g6)
-rowTies = input.bool(false, "Ничьи", group=g6)
-rowWinRate = input.bool(true, "Доля побед", group=g6)
-rowBuyWR = input.bool(false, "ПОБЕДЫ ВВЕРХ", group=g6)
-rowSellWR = input.bool(false, "ПОБЕДЫ ВНИЗ", group=g6)
-rowA = input.bool(false, "Класс A", group=g6)
-rowB = input.bool(false, "Класс B", group=g6)
-rowC = input.bool(false, "Класс C", group=g6)
-rowTrendWR = input.bool(false, "Доля побед: тренд", group=g6)
-rowPullbackWR = input.bool(false, "Доля побед: откат", group=g6)
-rowReversalWR = input.bool(false, "Доля побед: разворот", group=g6)
-rowBreakoutWR = input.bool(false, "Доля побед: пробой", group=g6)
-rowProfit = input.bool(true, "Чистый результат", group=g6)
-rowBE = input.bool(false, "Безубыточная доля побед", group=g6)
-rowExpectancy = input.bool(false, "Средний результат на сделку", group=g6)
-rowDrawdown = input.bool(false, "Максимальная просадка", group=g6)
-rowStreaks = input.bool(false, "Серии побед/поражений", group=g6)
-rowPF = input.bool(false, "Коэффициент прибыли", group=g6)
-rowQueue = input.bool(false, "Очередь / пропуски", group=g6)
-rowCooldown = input.bool(false, "Пауза", group=g6)
-rowTimer = input.bool(true, "Таймер", group=g6)
-rowEntry = input.bool(false, "Цена входа", group=g6)
-rowMemory = input.bool(false, "Память рынка", group=g6)
-rowResearch = input.bool(false, "Исследование экспираций", group=g6)
+fullPageMode = "A+B+C"
+customRows = false
+rowHeader = true
+rowMode = true
+rowExpiration = false
+rowStatus = true
+rowMarket = false
+rowScenario = false
+rowScores = true
+rowBuyScore = false
+rowSellScore = false
+rowGrades = false
+rowMTF = false
+rowM1 = true
+rowM5 = true
+rowM15 = true
+rowM30 = true
+rowH1 = true
+rowH4 = true
+rowD1 = true
+rowADX = false
+rowCHOP = false
+rowATR = false
+rowRSI = false
+rowSession = false
+rowTrades = true
+rowWLD = true
+rowWins = false
+rowLosses = false
+rowTies = false
+rowWinRate = true
+rowBuyWR = false
+rowSellWR = false
+rowA = false
+rowB = false
+rowC = false
+rowTrendWR = false
+rowPullbackWR = false
+rowReversalWR = false
+rowBreakoutWR = false
+rowProfit = true
+rowBE = false
+rowExpectancy = false
+rowDrawdown = false
+rowStreaks = false
+rowPF = false
+rowQueue = false
+rowCooldown = false
+rowTimer = true
+rowEntry = false
+rowMemory = false
+rowResearch = false
 f_visible(bool manual, bool mob, bool tab, bool pc) => customRows or device == "Свой" ? manual : phone ? mob : tablet ? tab : pc
 
 // 07. Дизайн
 const string g7 = "07. ДИЗАЙН И МЕТКИ"
-theme = input.string("Тёмная", "Тема", options=["Тёмная", "Светлая", "Чёрная", "Своя"], group=g7)
-panelTransparency = input.int(20, "Прозрачность", minval=0, maxval=100, group=g7)
-borderWidth = input.int(0, "Границы", minval=0, maxval=4, group=g7)
-customBackground = input.color(color.rgb(20,25,35), "Фон", group=g7)
-customText = input.color(color.white, "Текст", group=g7)
-buyColor = input.color(color.rgb(20,190,110), "ВВЕРХ", group=g7)
-sellColor = input.color(color.rgb(220,60,65), "ВНИЗ", group=g7)
-accentColor = input.color(color.rgb(70,190,220), "Акцент", group=g7)
-signalTextColor = input.color(color.white, "Текст меток", group=g7)
+theme = input.string("Тёмная", "Тема", options=["Тёмная", "Светлая", "Чёрная"], group=g7)
+panelTransparency = 20
+borderWidth = 0
+customBackground = color.rgb(20,25,35)
+customText = color.white
+buyColor = color.rgb(20,190,110)
+sellColor = color.rgb(220,60,65)
+accentColor = color.rgb(70,190,220)
+signalTextColor = color.white
 showSignals = input.bool(true, "Сигналы", group=g7)
 showSignalGrade = input.bool(true, "Класс на метках", group=g7)
 showSignalScore = input.bool(false, "Баллы на метках", group=g7)
 showSignalScenario = input.bool(false, "Сценарий на метках", group=g7)
 showResults = input.bool(false, "Победа / поражение", group=g7)
 showEntryLine = input.bool(true, "Линия входа последней сделки", group=g7)
-entryWidth = input.int(1, "Толщина линии входа", minval=1, maxval=5, group=g7)
+entryWidth = 1
 showEMAs = input.bool(false, "Показывать EMA", group=g7)
-showEMA9 = input.bool(true, "EMA 9", group=g7)
-showEMA20 = input.bool(true, "EMA 20", group=g7)
-showEMA50 = input.bool(true, "EMA 50", group=g7)
-showEMA200 = input.bool(false, "EMA 200", group=g7)
-emaWidth = input.int(1, "Толщина EMA", minval=1, maxval=5, group=g7)
-labelHistory = input.int(150, "Лимит меток", minval=10, maxval=450, group=g7)
+showEMA9 = true
+showEMA20 = true
+showEMA50 = true
+showEMA200 = false
+emaWidth = 1
+labelHistory = 150
 baseBackground = theme == "Своя" ? customBackground : theme == "Светлая" ? color.rgb(242,245,250) : theme == "Чёрная" ? color.black : color.rgb(18,23,32)
 baseText = theme == "Своя" ? customText : theme == "Светлая" ? color.rgb(35,40,50) : color.rgb(220,225,235)
 
@@ -231,21 +231,21 @@ replayTestInput = input.bool(false, "Тест через повтор свече
 useDateFilter = dateFilterInput or replayTestInput or (panelPage=="Исследование сигналов" and quantFixed)
 startDate = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Начало", group=g8)
 endDate = input.time(timestamp("31 Dec 2035 23:59 +0000"), "Конец", group=g8)
-memoryMonitor = input.bool(true, "Память: сбор в стандартном и полном режимах", group=g8)
-useMemory = input.bool(false, "Память: блокировать слабые сценарии", group=g8)
-memoryLength = input.int(50, "Память: последние сделки на сценарий", minval=10, maxval=300, group=g8)
-memoryMinimum = input.int(20, "Память: минимум сделок без ничьих", minval=5, maxval=300, group=g8)
-memoryFloor = input.float(45, "Память: минимум побед, %", minval=0, maxval=100, group=g8)
-memoryRecovery = input.int(2, "Память: допуск каждого N-го отклонённого сигнала", minval=2, maxval=20, group=g8)
+memoryMonitor = true
+useMemory = false
+memoryLength = 50
+memoryMinimum = 20
+memoryFloor = 45
+memoryRecovery = 2
 
 // 09. Уведомления
 const string g9 = "09. УВЕДОМЛЕНИЯ"
 alertsEnabled = input.bool(false, "Уведомления", group=g9)
 alertBuy = input.bool(true, "ВВЕРХ", group=g9)
 alertSell = input.bool(true, "ВНИЗ", group=g9)
-alertA = input.bool(true, "Класс A", group=g9)
-alertB = input.bool(true, "Класс B", group=g9)
-alertC = input.bool(true, "Класс C", group=g9)
+alertA = true
+alertB = true
+alertC = true
 f_alertGrade(int g) => g == 3 ? alertA : g == 2 ? alertB : alertC
 
 if barstate.isfirst
@@ -722,6 +722,11 @@ f_directionBlock(int m,int d,bool variant) =>
     bool strict = m>=2
     float score = variant ? (buy ? newBullScore : newBearScore) : (buy ? oldBullScore : oldBearScore)
     float opposite = variant ? (buy ? newBearScore : newBullScore) : (buy ? oldBearScore : oldBullScore)
+    bool m1FastChart = chartSeconds == 60 and mode == "SNIPER M1 FAST"
+    int higherAligned = buy ? (mtf5==1 ? 1 : 0)+(mtf15==1 ? 1 : 0) : (mtf5==-1 ? 1 : 0)+(mtf15==-1 ? 1 : 0)
+    int higherOpposed = buy ? (mtf5==-1 ? 1 : 0)+(mtf15==-1 ? 1 : 0) : (mtf5==1 ? 1 : 0)+(mtf15==1 ? 1 : 0)
+    if m1FastChart
+        score := math.max(0.0,score+(higherAligned==2 ? 5.0 : higherOpposed==2 ? -12.0 : higherAligned==1 ? 2.0 : 0.0))
     int grade = f_grade(score)
     int votes = buy ? bullVotes : bearVotes
     int otherVotes = buy ? bearVotes : bullVotes
@@ -748,7 +753,8 @@ f_directionBlock(int m,int d,bool variant) =>
     bool strictOK = m<2 ? true : m==2 ? (quality and (momentumConfirmation or patternConfirmation) and (reversal or not useADX or directionalDI)) : (quality and (not useMomentum or momentumConfirmation) and (reversal or not useADX or directionalDI))
     bool scenarioOK = not scenarioFilters or (engine==0 ? (buy ? bullStrong : bearStrong) : engine==1 ? (buy ? bullAcceleration : bearAcceleration) : engine==2 ? (buy ? bullSweep or bullReject or bullTrap : bearSweep or bearReject or bearTrap) : engine==3 ? (buy ? closePosition>=0.70 : closePosition<=0.30) : false)
     bool falseOK = not useFalseProtection or (candleRange<=atrSafe*maxCandleATR and (buy ? upperWick : lowerWick)/candleRange<=maxOppositeWick)
-    bool entryOK = (not useSmartEntry or (bodySize>=atrSafe*minBodyATR and (buy ? closePosition>=0.55 : closePosition<=0.45))) and (not variant or not newEntry or (engine==2 or math.abs(close-ema9)<=atrSafe*entryATR))
+    bool m1LateEntryOK = not m1FastChart or engine==2 or math.abs(close-ema9)<=atrSafe*entryATR
+    bool entryOK = (not useSmartEntry or (bodySize>=atrSafe*minBodyATR and (buy ? closePosition>=0.55 : closePosition<=0.45))) and (not variant or not newEntry or (engine==2 or math.abs(close-ema9)<=atrSafe*entryATR)) and m1LateEntryOK
     not (buy ? allowBuy : allowSell) ? "НАПРАВЛЕНИЕ ВЫКЛ." : score<minimum ? "МАЛО БАЛЛОВ" : score-opposite<difference ? "СЛАБОЕ ПРЕИМУЩЕСТВО" : not classOK ? "БЛОК КЛАССА" : not mtfOK ? "БЛОК ТАЙМФРЕЙМОВ" : not adxOK ? "БЛОК ADX" : not chopOK ? "БЛОК БОКОВИКА" : not noiseOK ? "ПО СВЕЧЕ" : not impulseOK ? "ИМПУЛЬС" : not distanceOK ? "ПОЗДНИЙ ВХОД" : not strictOK ? "БЛОК СТРОГОГО РЕЖИМА" : not falseOK ? "БЛОК ЛОЖНЫХ СИГНАЛОВ" : not entryOK ? "УМНЫЙ ВХОД" : not scenarioOK ? "СЦЕНАРИЙ" : "ГОТОВ"
 f_directionAllowed(int m,int d,bool variant) => f_directionBlock(m,d,variant)=="ГОТОВ"
 
