@@ -1,0 +1,52 @@
+//@version=6
+indicator("SNIPER LAB DISPLACEMENT V1", shorttitle="SNIPER DISP V1", overlay=true, precision=5)
+
+// SNIPER LAB — обнаружение резкого направленного смещения цены.
+// Оценивает расширение диапазона, долю тела свечи и положение закрытия.
+// Это измерение ценового импульсного события, а не готовая торговая рекомендация.
+
+int baselineWindow = input.int(20, "Окно базового диапазона", minval=5, maxval=100)
+float expansionThreshold = input.float(1.8, "Минимальное расширение диапазона", minval=1.1, maxval=5.0, step=0.1)
+float minimumBodyShare = input.float(0.55, "Минимальная доля тела свечи", minval=0.2, maxval=0.95, step=0.05)
+float signalLevel = input.float(65.0, "Порог смещения", minval=30.0, maxval=95.0, step=1.0)
+bool confirmClose = input.bool(true, "Подтверждать после закрытия свечи")
+bool showMarks = input.bool(true, "Показывать маркеры")
+bool showPanel = input.bool(true, "Показывать компактную панель")
+
+float candleRange = math.max(high - low, syminfo.mintick)
+float priorAverageRange = ta.sma(high[1] - low[1], baselineWindow)
+float expansionRatio = priorAverageRange > 0 ? candleRange / priorAverageRange : 0.0
+float bodyShare = math.abs(close - open) / candleRange
+float closePosition = (close - low) / candleRange
+
+float expansionScore = math.min(1.0, math.max(0.0, (expansionRatio - 1.0) / (expansionThreshold - 1.0)))
+float directionalClose = close >= open ? closePosition : 1.0 - closePosition
+float qualityScore = expansionScore * 45.0 + bodyShare * 30.0 + directionalClose * 25.0
+float signedScore = close > open ? qualityScore : close < open ? -qualityScore : 0.0
+
+bool enoughData = not na(priorAverageRange) and priorAverageRange > 0
+bool displacementCandidate = enoughData and expansionRatio >= expansionThreshold and bodyShare >= minimumBodyShare and qualityScore >= signalLevel
+bool bullishDisplacement = displacementCandidate and close > open
+bool bearishDisplacement = displacementCandidate and close < open
+bool confirmed = not confirmClose or barstate.isconfirmed
+
+string stateText = bullishDisplacement ? "ВОСХОДЯЩЕЕ СМЕЩЕНИЕ" : bearishDisplacement ? "НИСХОДЯЩЕЕ СМЕЩЕНИЕ" : "НЕТ СИЛЬНОГО СМЕЩЕНИЯ"
+color stateColor = bullishDisplacement ? color.lime : bearishDisplacement ? color.red : color.silver
+
+plotshape(showMarks and confirmed and bullishDisplacement, title="Восходящее смещение", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny)
+plotshape(showMarks and confirmed and bearishDisplacement, title="Нисходящее смещение", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny)
+plot(signedScore, "Оценка направленного смещения", color=color.new(color.blue, 100), display=display.data_window)
+plot(expansionRatio, "Расширение к базовому диапазону", color=color.new(color.orange, 100), display=display.data_window)
+plot(bodyShare * 100.0, "Доля тела свечи (%)", color=color.new(color.gray, 100), display=display.data_window)
+
+var table panel = table.new(position.top_right, 1, 3, border_width=0)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "SNIPER DISPLACEMENT", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, stateText, text_color=stateColor, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 2, "R " + str.tostring(expansionRatio, "#.00") + " · Q " + str.tostring(qualityScore, "#.0"), text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+else if barstate.islast
+    table.clear(panel, 0, 0, 0, 2)
+
+alertcondition(confirmed and bullishDisplacement, "SNIPER DISP: восходящее смещение", "SNIPER DISPLACEMENT: обнаружено сильное восходящее смещение цены")
+alertcondition(confirmed and bearishDisplacement, "SNIPER DISP: нисходящее смещение", "SNIPER DISPLACEMENT: обнаружено сильное нисходящее смещение")
+alertcondition(confirmed and displacementCandidate, "SNIPER DISP: сильное смещение", "SNIPER DISPLACEMENT: обнаружено сильное направленное смещение")
