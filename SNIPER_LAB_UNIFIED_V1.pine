@@ -349,14 +349,14 @@ plot(support, "SNIPER: ближайшая поддержка", color=color.new(c
 var table decisionTable = table.new(position.top_right, 2, 4, border_width=0)
 if barstate.islast
     if showDecision
-        table.cell(decisionTable, 0, 0, "SNIPER LAB", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 5))
-        table.cell(decisionTable, 1, 0, "15 МОДУЛЕЙ", text_color=color.silver, text_size=size.tiny, bgcolor=color.new(color.black, 5))
-        table.cell(decisionTable, 0, 1, "РЕШЕНИЕ", text_color=color.silver, text_size=size.tiny)
-        table.cell(decisionTable, 1, 1, decision, text_color=decisionColor, text_size=size.tiny)
-        table.cell(decisionTable, 0, 2, "ОЦЕНКА", text_color=color.silver, text_size=size.tiny)
-        table.cell(decisionTable, 1, 2, str.tostring(consensusScore, "#.0") + " · " + str.tostring(agreement, "#.0") + "%", text_color=color.white, text_size=size.tiny)
-        table.cell(decisionTable, 0, 3, "ГОЛОСА В/Н", text_color=color.silver, text_size=size.tiny)
-        table.cell(decisionTable, 1, 3, str.tostring(bullVotes) + " / " + str.tostring(bearVotes) + " · " + str.tostring(activeVotes), text_color=color.white, text_size=size.tiny)
+        table.cell(decisionTable, 0, 0, "SNIPER LAB", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 0))
+        table.cell(decisionTable, 1, 0, "15 МОДУЛЕЙ", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 0))
+        table.cell(decisionTable, 0, 1, "РЕШЕНИЕ", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
+        table.cell(decisionTable, 1, 1, decision, text_color=decisionColor, text_size=size.small, bgcolor=color.new(decisionColor, 82))
+        table.cell(decisionTable, 0, 2, "ОЦЕНКА", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
+        table.cell(decisionTable, 1, 2, str.tostring(consensusScore, "#.0") + " · " + str.tostring(agreement, "#.0") + "%", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
+        table.cell(decisionTable, 0, 3, "ГОЛОСА В/Н", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
+        table.cell(decisionTable, 1, 3, str.tostring(bullVotes) + " / " + str.tostring(bearVotes) + " · " + str.tostring(activeVotes), text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
     else
         table.clear(decisionTable, 0, 0, 1, 3)
 
