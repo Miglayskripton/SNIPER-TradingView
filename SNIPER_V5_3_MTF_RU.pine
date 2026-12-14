@@ -460,8 +460,6 @@ bool bullRetest = useRetest and useBreakout and not na(bullBreakAge) and bullBre
 bool bearRetest = useRetest and useBreakout and not na(bearBreakAge) and bearBreakAge>=1 and bearBreakAge<=retestBars and not na(lastBearBreakLevel) and high>=lastBearBreakLevel-retestTolerance and high<=lastBearBreakLevel+retestTolerance*1.5 and close<lastBearBreakLevel and close<open and closePosition<=0.35
 float retestBuyScore = bullRetest ? 45+f_pts(bullQuality,15)+f_pts(useMomentum and bullMomentum,15)+f_pts(bullTrend,10)+f_pts(useMTF and bullVotes>=2,10)+f_pts(adx>adx[1],5) : 0.0
 float retestSellScore = bearRetest ? 45+f_pts(bearQuality,15)+f_pts(useMomentum and bearMomentum,15)+f_pts(bearTrend,10)+f_pts(useMTF and bearVotes>=2,10)+f_pts(adx>adx[1],5) : 0.0
-float bb45 = algorithm=="V4.5" ? math.max(bb44,retestBuyScore) : bb44
-float bs45 = algorithm=="V4.5" ? math.max(bs44,retestSellScore) : bs44
 if not useTrend
     tb44 := 0.0
     ts44 := 0.0
@@ -483,6 +481,10 @@ if newGrade
     rs44 *= (not useRSI or bearRSIRev) and (not useMomentum or bearAcceleration) ? 1.0 : 0.85
     bb44 *= (not useMomentum or bullMomentum) ? 1.0 : 0.85
     bs44 *= (not useMomentum or bearMomentum) ? 1.0 : 0.85
+float retestBuyAdjusted = retestBuyScore * (newRegime and rangeMarket ? 0.85 : 1.0) * (newGrade and (not useMomentum or bullMomentum) ? 1.0 : newGrade ? 0.85 : 1.0)
+float retestSellAdjusted = retestSellScore * (newRegime and rangeMarket ? 0.85 : 1.0) * (newGrade and (not useMomentum or bearMomentum) ? 1.0 : newGrade ? 0.85 : 1.0)
+float bb45 = algorithm=="V4.5" ? math.max(bb44,retestBuyAdjusted) : bb44
+float bs45 = algorithm=="V4.5" ? math.max(bs44,retestSellAdjusted) : bs44
 newBullScore = math.max(math.max(tb44,pb44),math.max(rb44,bb45))
 newBearScore = math.max(math.max(ts44,ps44),math.max(rs44,bs45))
 newBullEngine = newBullScore<=0 ? -1 : newBullScore==tb44 ? 0 : newBullScore==pb44 ? 1 : newBullScore==rb44 ? 2 : 3
