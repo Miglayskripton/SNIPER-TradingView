@@ -1,0 +1,63 @@
+//@version=6
+indicator("SNIPER LAB STRUCTURE V1", shorttitle="SNIPER STR V1", overlay=true, precision=1)
+
+// SNIPER LAB — независимый модуль структуры цены.
+// Использует подтверждённые локальные максимумы и минимумы.
+// Поворотная точка подтверждается с задержкой pivotLength свечей.
+
+int pivotLength = input.int(3, "Чувствительность структуры", minval=2, maxval=20)
+bool showPivotMarks = input.bool(true, "Показывать точки структуры")
+bool showPanel = input.bool(true, "Показывать компактную панель")
+
+float pivotHigh = ta.pivothigh(high, pivotLength, pivotLength)
+float pivotLow = ta.pivotlow(low, pivotLength, pivotLength)
+
+var float previousHigh = na
+var float lastHigh = na
+var float previousLow = na
+var float lastLow = na
+
+if not na(pivotHigh)
+    previousHigh := lastHigh
+    lastHigh := pivotHigh
+
+if not na(pivotLow)
+    previousLow := lastLow
+    lastLow := pivotLow
+
+bool haveHighs = not na(previousHigh) and not na(lastHigh)
+bool haveLows = not na(previousLow) and not na(lastLow)
+
+bool higherHigh = haveHighs and lastHigh > previousHigh
+bool lowerHigh = haveHighs and lastHigh < previousHigh
+bool higherLow = haveLows and lastLow > previousLow
+bool lowerLow = haveLows and lastLow < previousLow
+
+int structureScore = (higherHigh ? 50 : lowerHigh ? -50 : 0) + (higherLow ? 50 : lowerLow ? -50 : 0)
+bool bullishStructure = haveHighs and haveLows and higherHigh and higherLow
+bool bearishStructure = haveHighs and haveLows and lowerHigh and lowerLow
+bool bullishBias = (higherHigh or higherLow) and not (lowerHigh or lowerLow)
+bool bearishBias = (lowerHigh or lowerLow) and not (higherHigh or higherLow)
+
+string structureText = bullishStructure ? "ВОСХОДЯЩАЯ" : bearishStructure ? "НИСХОДЯЩАЯ" : bullishBias ? "БЫЧИЙ УКЛОН" : bearishBias ? "МЕДВЕЖИЙ УКЛОН" : haveHighs and haveLows ? "СМЕШАННАЯ" : "НАКОПЛЕНИЕ ДАННЫХ"
+string detailText = (higherHigh ? "HH" : lowerHigh ? "LH" : "H—") + " / " + (higherLow ? "HL" : lowerLow ? "LL" : "L—")
+color structureColor = bullishStructure or bullishBias ? color.lime : bearishStructure or bearishBias ? color.red : color.silver
+
+plotshape(showPivotMarks and not na(pivotHigh), title="Подтверждённый локальный максимум", style=shape.circle, location=location.abovebar, color=color.new(color.red, 15), size=size.tiny)
+plotshape(showPivotMarks and not na(pivotLow), title="Подтверждённый локальный минимум", style=shape.circle, location=location.belowbar, color=color.new(color.lime, 15), size=size.tiny)
+plot(structureScore, "Оценка структуры", color=color.new(color.blue, 100), display=display.data_window)
+plot(lastHigh, "Последний подтверждённый максимум", color=color.new(color.red, 100), display=display.data_window)
+plot(lastLow, "Последний подтверждённый минимум", color=color.new(color.lime, 100), display=display.data_window)
+
+var table panel = table.new(position.top_right, 1, 3, border_width=0)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "SNIPER STRUCTURE", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, structureText, text_color=structureColor, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 2, detailText + " · " + str.tostring(structureScore), text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+else if barstate.islast
+    table.clear(panel, 0, 0, 0, 2)
+
+alertcondition(bullishStructure and not bullishStructure[1], "SNIPER STRUCTURE: восходящая", "SNIPER STRUCTURE: подтверждена восходящая структура")
+alertcondition(bearishStructure and not bearishStructure[1], "SNIPER STRUCTURE: нисходящая", "SNIPER STRUCTURE: подтверждена нисходящая структура")
+alertcondition(bullishBias and not bullishBias[1], "SNIPER STRUCTURE: бычий уклон", "SNIPER STRUCTURE: появился бычий структурный уклон")
+alertcondition(bearishBias and not bearishBias[1], "SNIPER STRUCTURE: медвежий уклон", "SNIPER STRUCTURE: появился медвежий структурный уклон")
