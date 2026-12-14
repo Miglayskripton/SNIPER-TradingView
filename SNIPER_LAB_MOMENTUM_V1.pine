@@ -1,0 +1,101 @@
+//@version=6
+indicator("SNIPER LAB | MOMENTUM", shorttitle="SNIPER MOM", overlay=false, precision=1, max_labels_count=100)
+
+// SNIPER LAB: экспериментальный авторский модуль импульса.
+// Не использует RSI, MACD, EMA, Bollinger или готовые сигнальные формулы.
+// Не влияет на торговые сигналы SNIPER V5.3. Сначала проверяется отдельно.
+
+// 01. НАСТРОЙКИ
+const string g1 = "01. НАСТРОЙКИ"
+onlyM1 = input.bool(true, "Работать только на M1", group=g1)
+confirmedOnly = input.bool(true, "Сигналы после закрытия свечи", group=g1)
+retentionFlow = input.float(0.78, "Память при продолжении", minval=0.50, maxval=0.95, step=0.01, group=g1)
+retentionConflict = input.float(0.34, "Память при встречном движении", minval=0.05, maxval=0.70, step=0.01, group=g1)
+weakLevel = input.float(22, "Порог слабого импульса", minval=5, maxval=80, step=1, group=g1)
+goodLevel = input.float(42, "Порог хорошего импульса", minval=10, maxval=90, step=1, group=g1)
+strongLevel = input.float(66, "Порог сильного импульса", minval=20, maxval=98, step=1, group=g1)
+
+const string g2 = "02. ОТОБРАЖЕНИЕ"
+showMemory = input.bool(true, "Показывать линию устойчивости", group=g2)
+showLevels = input.bool(true, "Показывать уровни силы", group=g2)
+showMarks = input.bool(true, "Показывать переходы между уровнями", group=g2)
+
+// 03. АВТОРСКАЯ МОДЕЛЬ SNIPER MOMENTUM
+// Геометрия свечи: тело, положение закрытия и фактический шаг цены.
+// Каждый компонент ограничен диапазоном -1..+1, чтобы один выброс не доминировал.
+float candleSpan = math.max(high - low, syminfo.mintick)
+float priorSpan = math.max(nz(high[1] - low[1], candleSpan), syminfo.mintick)
+float bodyVector = math.max(-1.0, math.min(1.0, (close - open) / candleSpan))
+float closeVector = math.max(-1.0, math.min(1.0, (2.0 * close - high - low) / candleSpan))
+float travelVector = math.max(-1.0, math.min(1.0, 2.0 * (close - nz(close[1], close)) / (candleSpan + priorSpan)))
+
+// Первичный импульс — не направление одной свечи, а согласованность трёх её свойств.
+float impulseVector = 0.42 * bodyVector + 0.36 * closeVector + 0.22 * travelVector
+
+// Асимметричная память: продолжение сохраняет состояние дольше,
+// встречное движение быстрее стирает прежний импульс.
+var float momentumMemory = 0.0
+float previousMemory = nz(momentumMemory[1], 0.0)
+bool flowContinues = previousMemory == 0.0 or impulseVector * previousMemory >= 0.0
+float activeRetention = flowContinues ? retentionFlow : retentionConflict
+momentumMemory := previousMemory * activeRetention + impulseVector * (1.0 - activeRetention)
+
+// Итоговая сила объединяет накопленное состояние и изменение этого состояния.
+// Это оценка структуры импульса, не вероятность успешной сделки.
+float memoryChange = momentumMemory - previousMemory
+float rawForce = momentumMemory * 72.0 + memoryChange * 28.0
+float momentumForce = math.max(-100.0, math.min(100.0, rawForce))
+
+// 04. ДОПУСК И УРОВНИ
+bool timeframeAllowed = not onlyM1 or (timeframe.isminutes and timeframe.multiplier == 1)
+bool barAllowed = not confirmedOnly or barstate.isconfirmed
+bool active = timeframeAllowed
+float visibleForce = active ? momentumForce : na
+float visibleMemory = active ? momentumMemory * 100.0 : na
+
+bool bullWeak = active and barAllowed and momentumForce >= weakLevel and momentumForce < goodLevel
+bool bullGood = active and barAllowed and momentumForce >= goodLevel and momentumForce < strongLevel
+bool bullStrong = active and barAllowed and momentumForce >= strongLevel
+bool bearWeak = active and barAllowed and momentumForce <= -weakLevel and momentumForce > -goodLevel
+bool bearGood = active and barAllowed and momentumForce <= -goodLevel and momentumForce > -strongLevel
+bool bearStrong = active and barAllowed and momentumForce <= -strongLevel
+
+bool bullWeakStart = bullWeak and momentumForce[1] < weakLevel
+bool bullGoodStart = bullGood and momentumForce[1] < goodLevel
+bool bullStrongStart = bullStrong and momentumForce[1] < strongLevel
+bool bearWeakStart = bearWeak and momentumForce[1] > -weakLevel
+bool bearGoodStart = bearGood and momentumForce[1] > -goodLevel
+bool bearStrongStart = bearStrong and momentumForce[1] > -strongLevel
+
+// 05. ВИЗУАЛИЗАЦИЯ
+color forceColor = momentumForce >= 0 ? color.new(color.aqua, 12) : color.new(color.orange, 12)
+plot(visibleForce, "SNIPER MOMENTUM — сила", color=forceColor, style=plot.style_columns, linewidth=2)
+plot(showMemory ? visibleMemory : na, "Устойчивость импульса", color=color.new(color.white, 0), linewidth=2)
+hline(0, "Нулевая линия", color=color.new(color.gray, 55))
+plot(showLevels ? weakLevel : na, "Слабый уровень вверх", color=color.new(color.aqua, 72), linewidth=1)
+plot(showLevels ? goodLevel : na, "Хороший уровень вверх", color=color.new(color.aqua, 48), linewidth=1)
+plot(showLevels ? strongLevel : na, "Сильный уровень вверх", color=color.new(color.aqua, 18), linewidth=1)
+plot(showLevels ? -weakLevel : na, "Слабый уровень вниз", color=color.new(color.orange, 72), linewidth=1)
+plot(showLevels ? -goodLevel : na, "Хороший уровень вниз", color=color.new(color.orange, 48), linewidth=1)
+plot(showLevels ? -strongLevel : na, "Сильный уровень вниз", color=color.new(color.orange, 18), linewidth=1)
+
+plotshape(showMarks and bullWeakStart, title="Слабый импульс вверх", style=shape.circle, location=location.bottom, color=color.new(color.aqua, 35), size=size.tiny, text="С")
+plotshape(showMarks and bullGoodStart, title="Хороший импульс вверх", style=shape.diamond, location=location.bottom, color=color.aqua, size=size.tiny, text="Х")
+plotshape(showMarks and bullStrongStart, title="Сильный импульс вверх", style=shape.triangleup, location=location.bottom, color=color.lime, size=size.small, text="СИЛ")
+plotshape(showMarks and bearWeakStart, title="Слабый импульс вниз", style=shape.circle, location=location.top, color=color.new(color.orange, 35), size=size.tiny, text="С")
+plotshape(showMarks and bearGoodStart, title="Хороший импульс вниз", style=shape.diamond, location=location.top, color=color.orange, size=size.tiny, text="Х")
+plotshape(showMarks and bearStrongStart, title="Сильный импульс вниз", style=shape.triangledown, location=location.top, color=color.red, size=size.small, text="СИЛ")
+
+// Числовые значения доступны в строке состояния и окне данных.
+plot(momentumForce, "Значение силы импульса", display=display.data_window)
+plot(momentumMemory * 100.0, "Значение устойчивости", display=display.data_window)
+
+alertcondition(bullGoodStart, "SNIPER MOMENTUM: хороший импульс вверх", "SNIPER MOMENTUM: хороший импульс вверх | {{ticker}}")
+alertcondition(bullStrongStart, "SNIPER MOMENTUM: сильный импульс вверх", "SNIPER MOMENTUM: сильный импульс вверх | {{ticker}}")
+alertcondition(bearGoodStart, "SNIPER MOMENTUM: хороший импульс вниз", "SNIPER MOMENTUM: хороший импульс вниз | {{ticker}}")
+alertcondition(bearStrongStart, "SNIPER MOMENTUM: сильный импульс вниз", "SNIPER MOMENTUM: сильный импульс вниз | {{ticker}}")
+
+// Если включён режим «только M1», на других интервалах показываем явное предупреждение.
+var table statusTable = table.new(position.top_right, 1, 1)
+if barstate.islast
+    table.cell(statusTable, 0, 0, timeframeAllowed ? "SNIPER MOMENTUM • АКТИВЕН" : "SNIPER MOMENTUM • ПЕРЕКЛЮЧИТЕ НА M1", text_color=color.white, bgcolor=timeframeAllowed ? color.new(color.teal, 35) : color.new(color.orange, 20))
