@@ -1,0 +1,57 @@
+//@version=6
+indicator("SNIPER LAB ANOMALY V1", shorttitle="SNIPER ANOM V1", overlay=false, precision=1)
+
+// Поиск нетипичного поведения цены по независимым признакам:
+// необычный диапазон свечи, отклонение тела от типичного, разрыв между закрытиями.
+// Это детектор аномалий, а не прогноз направления или автоматический сигнал сделки.
+
+int baselineWindow = input.int(30, "Окно обычного поведения", minval=10, maxval=200)
+float rangeThreshold = input.float(2.0, "Порог необычного диапазона", minval=1.2, maxval=6.0, step=0.1)
+float bodyThreshold = input.float(2.2, "Порог необычного тела", minval=1.2, maxval=6.0, step=0.1)
+float gapThreshold = input.float(1.8, "Порог необычного скачка", minval=1.2, maxval=6.0, step=0.1)
+float anomalyThreshold = input.float(60.0, "Порог общей аномалии", minval=20.0, maxval=95.0, step=1.0)
+bool confirmClose = input.bool(true, "Подтверждать после закрытия свечи")
+bool showPanel = input.bool(true, "Показывать компактную панель")
+
+float candleRange = high - low
+float previousRangeBase = ta.sma(candleRange[1], baselineWindow)
+float previousBodyBase = ta.sma(math.abs(close[1] - open[1]), baselineWindow)
+float previousGapBase = ta.sma(math.abs(open[1] - close[2]), baselineWindow)
+
+float rangeRatio = previousRangeBase > 0 ? candleRange / previousRangeBase : 0.0
+float bodyRatio = previousBodyBase > 0 ? math.abs(close - open) / previousBodyBase : 0.0
+float gapSize = math.abs(open - close[1])
+float gapRatio = previousGapBase > 0 ? gapSize / previousGapBase : 0.0
+
+float rangeScore = math.min(100.0, math.max(0.0, (rangeRatio - 1.0) / (rangeThreshold - 1.0) * 100.0))
+float bodyScore = math.min(100.0, math.max(0.0, (bodyRatio - 1.0) / (bodyThreshold - 1.0) * 100.0))
+float gapScore = math.min(100.0, math.max(0.0, (gapRatio - 1.0) / (gapThreshold - 1.0) * 100.0))
+
+float anomalyScore = rangeScore * 0.45 + bodyScore * 0.35 + gapScore * 0.20
+bool enoughData = not na(previousRangeBase) and not na(previousBodyBase) and not na(previousGapBase)
+bool anomalyDetected = enoughData and anomalyScore >= anomalyThreshold
+bool confirmed = not confirmClose or barstate.isconfirmed
+
+string anomalyType = not enoughData ? "НЕДОСТАТОЧНО ДАННЫХ" : not anomalyDetected ? "ОБЫЧНОЕ ПОВЕДЕНИЕ" : rangeScore >= bodyScore and rangeScore >= gapScore ? "ВЫБРОС ДИАПАЗОНА" : bodyScore >= gapScore ? "НЕОБЫЧНОЕ ТЕЛО" : "ЦЕНОВОЙ СКАЧОК"
+string directionText = close > open ? "ВВЕРХ" : close < open ? "ВНИЗ" : "БЕЗ НАПРАВЛЕНИЯ"
+color anomalyColor = anomalyDetected ? color.orange : color.silver
+
+plot(anomalyScore, "Оценка аномальности", color=anomalyColor, style=plot.style_columns, linewidth=2)
+hline(anomalyThreshold, "Порог аномалии", color=color.new(color.orange, 35), linestyle=hline.style_dashed)
+plot(rangeRatio, "Отношение диапазона к базе", color=color.new(color.blue, 100), display=display.data_window)
+plot(bodyRatio, "Отношение тела к базе", color=color.new(color.purple, 100), display=display.data_window)
+plot(gapRatio, "Отношение скачка к базе", color=color.new(color.teal, 100), display=display.data_window)
+plot(anomalyDetected ? anomalyScore : na, "Обнаруженная аномалия", color=color.orange, style=plot.style_circles, linewidth=2)
+
+var table panel = table.new(position.top_right, 1, 3, border_width=0)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "SNIPER ANOMALY", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, anomalyType, text_color=anomalyColor, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 2, "ОЦЕНКА " + str.tostring(anomalyScore, "#.0") + " · " + directionText, text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+else if barstate.islast
+    table.clear(panel, 0, 0, 0, 2)
+
+alertcondition(confirmed and anomalyDetected and not anomalyDetected[1], "SNIPER ANOMALY: обнаружена", "SNIPER ANOMALY: обнаружено нетипичное поведение цены")
+alertcondition(confirmed and anomalyDetected and rangeScore >= bodyScore and rangeScore >= gapScore, "SNIPER ANOMALY: выброс диапазона", "SNIPER ANOMALY: необычно широкий диапазон свечи")
+alertcondition(confirmed and anomalyDetected and bodyScore > rangeScore and bodyScore >= gapScore, "SNIPER ANOMALY: необычное тело", "SNIPER ANOMALY: размер тела свечи нетипичен относительно базы")
+alertcondition(confirmed and anomalyDetected and gapScore > rangeScore and gapScore > bodyScore, "SNIPER ANOMALY: ценовой скачок", "SNIPER ANOMALY: обнаружен нетипичный скачок между закрытием и открытием")
