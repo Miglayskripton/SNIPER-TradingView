@@ -9,6 +9,7 @@ indicator("SNIPER LAB | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB", o
 
 const string G_MAIN = "01. ГЛАВНЫЕ НАСТРОЙКИ"
 confirmClose = input.bool(true, "Фиксировать решение после закрытия свечи", group=G_MAIN)
+confirmBars = input.int(2, "Свечей для подтверждения смены решения", minval=1, maxval=5, group=G_MAIN)
 minimumVotes = input.int(3, "Минимум направленных подтверждений", minval=2, maxval=8, group=G_MAIN)
 decisionThreshold = input.float(35.0, "Минимальный перевес для решения", minval=15, maxval=90, step=1, group=G_MAIN)
 minimumAgreement = input.float(60.0, "Минимальное согласие (%)", minval=50, maxval=100, step=1, group=G_MAIN)
@@ -335,13 +336,47 @@ conflict = bullVotes > 0 and bearVotes > 0
 enoughEvidence = activeVotes >= minimumVotes
 buySignal = enoughEvidence and consensusScore >= decisionThreshold and agreement >= minimumAgreement
 sellSignal = enoughEvidence and consensusScore <= -decisionThreshold and agreement >= minimumAgreement
-decision = buySignal ? "ПОКУПКА" : sellSignal ? "ПРОДАЖА" : "ОЖИДАНИЕ"
-decisionColor = buySignal ? color.lime : sellSignal ? color.red : color.orange
+rawDecision = buySignal ? 1 : sellSignal ? -1 : 0
+var int pendingDecision = 0
+var int pendingCount = 0
+var int stableDecision = 0
+var float stableConsensusScore = 0.0
+var float stableAgreement = 0.0
+var int stableBullVotes = 0
+var int stableBearVotes = 0
+var int stableActiveVotes = 0
+
+// Решение обновляется только после закрытия свечи и требуемого числа
+// последовательных подтверждений. Внутрисвечные колебания не меняют панель.
+if barstate.isconfirmed
+    if rawDecision == pendingDecision
+        pendingCount += 1
+    else
+        pendingDecision := rawDecision
+        pendingCount := 1
+    if pendingCount >= confirmBars
+        stableDecision := pendingDecision
+    stableConsensusScore := consensusScore
+    stableAgreement := agreement
+    stableBullVotes := bullVotes
+    stableBearVotes := bearVotes
+    stableActiveVotes := activeVotes
+
+displayDecision = confirmClose ? stableDecision : rawDecision
+decision = displayDecision == 1 ? "ПОКУПКА" : displayDecision == -1 ? "ПРОДАЖА" : "ОЖИДАНИЕ"
+decisionColor = displayDecision == 1 ? color.lime : displayDecision == -1 ? color.red : color.orange
+displayScore = confirmClose ? stableConsensusScore : consensusScore
+displayAgreement = confirmClose ? stableAgreement : agreement
+displayBullVotes = confirmClose ? stableBullVotes : bullVotes
+displayBearVotes = confirmClose ? stableBearVotes : bearVotes
+displayActiveVotes = confirmClose ? stableActiveVotes : activeVotes
 confirmed = not confirmClose or barstate.isconfirmed
+confirmedBuyEvent = barstate.isconfirmed and stableDecision == 1 and stableDecision[1] != 1
+confirmedSellEvent = barstate.isconfirmed and stableDecision == -1 and stableDecision[1] != -1
 
 // На графике только итоговые стрелки и необязательные ближайшие уровни.
-plotshape(showSignals and confirmed and buySignal, title="SNIPER: ПОКУПКА", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="SN")
-plotshape(showSignals and confirmed and sellSignal, title="SNIPER: ПРОДАЖА", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="SN")
+plotshape(showSignals and (confirmClose ? confirmedBuyEvent : buySignal), title="SNIPER: ПОКУПКА", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="SN")
+plotshape(showSignals and (confirmClose ? confirmedSellEvent : sellSignal), title="SNIPER: ПРОДАЖА", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="SN")
 plot(resistance, "SNIPER: ближайшее сопротивление", color=color.new(color.red, 75), linewidth=1, style=plot.style_linebr)
 plot(support, "SNIPER: ближайшая поддержка", color=color.new(color.lime, 75), linewidth=1, style=plot.style_linebr)
 
@@ -354,9 +389,9 @@ if barstate.islast
         table.cell(decisionTable, 0, 1, "РЕШЕНИЕ", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
         table.cell(decisionTable, 1, 1, decision, text_color=decisionColor, text_size=size.small, bgcolor=color.new(decisionColor, 82))
         table.cell(decisionTable, 0, 2, "ОЦЕНКА", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
-        table.cell(decisionTable, 1, 2, str.tostring(consensusScore, "#.0") + " · " + str.tostring(agreement, "#.0") + "%", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
+        table.cell(decisionTable, 1, 2, str.tostring(displayScore, "#.0") + " · " + str.tostring(displayAgreement, "#.0") + "%", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
         table.cell(decisionTable, 0, 3, "ГОЛОСА В/Н", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
-        table.cell(decisionTable, 1, 3, str.tostring(bullVotes) + " / " + str.tostring(bearVotes) + " · " + str.tostring(activeVotes), text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
+        table.cell(decisionTable, 1, 3, str.tostring(displayBullVotes) + " / " + str.tostring(displayBearVotes) + " · " + str.tostring(displayActiveVotes), text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 8))
     else
         table.clear(decisionTable, 0, 0, 1, 3)
 
@@ -403,7 +438,7 @@ plot(effScore, "10 EFFICIENCY", display=display.data_window)
 plot(anomalyScore, "13 ANOMALY", display=display.data_window)
 plot(nearestDist, "14 DISTANCE (средние диапазоны)", display=display.data_window)
 
-alertcondition(confirmed and buySignal, "SNIPER LAB: ПОКУПКА", "SNIPER LAB: направленные модели согласованно указывают вверх.")
-alertcondition(confirmed and sellSignal, "SNIPER LAB: ПРОДАЖА", "SNIPER LAB: направленные модели согласованно указывают вниз.")
+alertcondition(confirmClose ? confirmedBuyEvent : buySignal, "SNIPER LAB: ПОКУПКА", "SNIPER LAB: направленные модели согласованно указывают вверх.")
+alertcondition(confirmClose ? confirmedSellEvent : sellSignal, "SNIPER LAB: ПРОДАЖА", "SNIPER LAB: направленные модели согласованно указывают вниз.")
 alertcondition(confirmed and decision == "ОЖИДАНИЕ", "SNIPER LAB: ОЖИДАНИЕ", "SNIPER LAB: недостаточно согласованных подтверждений.")
 alertcondition(confirmed and conflict, "SNIPER LAB: КОНФЛИКТ МОДЕЛЕЙ", "SNIPER LAB: активны противоположные направленные оценки.")
