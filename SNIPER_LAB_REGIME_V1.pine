@@ -1,0 +1,55 @@
+//@version=6
+indicator("SNIPER LAB REGIME V1", shorttitle="SNIPER REG V1", overlay=false, precision=1)
+
+// SNIPER LAB — классификация текущего рыночного режима.
+// Использует эффективность направленного пути и изменение среднего свечного диапазона.
+// Режим описывает условия рынка, но не предсказывает направление следующей свечи.
+
+int window = input.int(16, "Окно анализа", minval=5, maxval=100)
+float trendThreshold = input.float(0.55, "Порог трендовой эффективности", minval=0.2, maxval=0.9, step=0.05)
+float rangeThreshold = input.float(0.25, "Порог бокового движения", minval=0.05, maxval=0.6, step=0.05)
+float highVolatilityRatio = input.float(1.7, "Порог высокой волатильности", minval=1.1, maxval=4.0, step=0.1)
+float lowVolatilityRatio = input.float(0.7, "Порог низкой волатильности", minval=0.2, maxval=1.0, step=0.05)
+float minimumMovePct = input.float(0.05, "Минимальное движение для тренда (%)", minval=0.005, maxval=2.0, step=0.005)
+bool confirmClose = input.bool(true, "Подтверждать после закрытия свечи")
+
+float stepMove = close - close[1]
+float pathLength = ta.sma(math.abs(stepMove), window) * window
+float netMove = close - close[window]
+float directionalEfficiency = pathLength > 0 ? math.abs(netMove) / pathLength : 0.0
+
+float currentRangeAverage = ta.sma(high - low, window)
+float previousRangeAverage = currentRangeAverage[window]
+float volatilityRatio = previousRangeAverage > 0 ? currentRangeAverage / previousRangeAverage : na
+float netMovePct = close[window] != 0 ? math.abs(netMove) / math.abs(close[window]) * 100.0 : 0.0
+
+bool enoughData = not na(pathLength) and not na(volatilityRatio) and not na(netMovePct)
+bool trendPresent = enoughData and directionalEfficiency >= trendThreshold and netMovePct >= minimumMovePct
+bool highVolatility = enoughData and volatilityRatio >= highVolatilityRatio
+bool lowVolatility = enoughData and volatilityRatio <= lowVolatilityRatio
+bool ranging = enoughData and directionalEfficiency <= rangeThreshold and not highVolatility
+bool confirmed = not confirmClose or barstate.isconfirmed
+
+string directionText = netMove > 0 ? "ВВЕРХ" : netMove < 0 ? "ВНИЗ" : "БЕЗ НАПРАВЛЕНИЯ"
+string regimeText = not enoughData ? "НЕДОСТАТОЧНО ДАННЫХ" : highVolatility ? "ВЫСОКАЯ ВОЛАТИЛЬНОСТЬ" : trendPresent ? (netMove > 0 ? "ВОСХОДЯЩИЙ ТРЕНД" : "НИСХОДЯЩИЙ ТРЕНД") : ranging ? "БОКОВОЙ РЫНОК" : lowVolatility ? "НИЗКАЯ АКТИВНОСТЬ" : "ПЕРЕХОДНЫЙ РЕЖИМ"
+color regimeColor = highVolatility ? color.orange : trendPresent ? (netMove > 0 ? color.lime : color.red) : ranging ? color.aqua : lowVolatility ? color.gray : color.silver
+
+float regimeCode = highVolatility ? 2.0 : trendPresent ? (netMove > 0 ? 1.0 : -1.0) : ranging ? 0.0 : lowVolatility ? -2.0 : 0.5
+plot(regimeCode, "Код рыночного режима", color=color.new(color.blue, 100), display=display.data_window)
+plot(directionalEfficiency * 100.0, "Направленная эффективность (%)", color=color.new(color.purple, 100), display=display.data_window)
+plot(volatilityRatio, "Отношение волатильности к прошлому окну", color=color.new(color.orange, 100), display=display.data_window)
+
+plot(directionalEfficiency * 100.0, "Эффективность", color=regimeColor, style=plot.style_columns, linewidth=2)
+hline(trendThreshold * 100.0, "Порог тренда", color=color.new(color.lime, 45), linestyle=hline.style_dashed)
+hline(rangeThreshold * 100.0, "Порог бокового рынка", color=color.new(color.aqua, 55), linestyle=hline.style_dashed)
+
+var table panel = table.new(position.top_right, 1, 3, border_width=0)
+if barstate.islast
+    table.cell(panel, 0, 0, "SNIPER REGIME", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, regimeText, text_color=regimeColor, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 2, "EFF " + str.tostring(directionalEfficiency * 100.0, "#.0") + " · VOL " + str.tostring(volatilityRatio, "#.00"), text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+
+alertcondition(confirmed and trendPresent and not trendPresent[1], "SNIPER REG: трендовый режим", "SNIPER REGIME: сформировались условия трендового движения")
+alertcondition(confirmed and ranging and not ranging[1], "SNIPER REG: боковой рынок", "SNIPER REGIME: обнаружен боковой режим рынка")
+alertcondition(confirmed and highVolatility and not highVolatility[1], "SNIPER REG: высокая волатильность", "SNIPER REGIME: обнаружено резкое повышение волатильности")
+alertcondition(confirmed and enoughData and not enoughData[1], "SNIPER REG: данные готовы", "SNIPER REGIME: накоплено достаточно данных для классификации")
