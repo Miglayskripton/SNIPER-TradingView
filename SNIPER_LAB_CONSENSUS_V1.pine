@@ -1,0 +1,104 @@
+//@version=6
+indicator("SNIPER CONSENSUS V1", shorttitle="SNIPER CONS", overlay=true, max_labels_count=20)
+
+// SNIPER LAB module 15: prototype decision layer.
+// Pine indicators cannot directly read plots from other independent scripts.
+// This prototype therefore calculates compact internal vote proxies. In the
+// future unified SNIPER LAB script, these votes should be replaced by the
+// verified outputs of modules 1-14 without changing the decision framework.
+
+groupCore = "Основные настройки"
+window = input.int(12, "Окно оценки", minval=3, maxval=100, group=groupCore)
+minimumVotes = input.int(3, "Минимум активных моделей", minval=2, maxval=6, group=groupCore)
+decisionThreshold = input.float(55.0, "Порог решения", minval=20, maxval=95, step=1, group=groupCore)
+minAgreement = input.float(60.0, "Минимальное согласие моделей (%)", minval=40, maxval=100, step=1, group=groupCore)
+confirmClose = input.bool(true, "Решение только после закрытия свечи", group=groupCore)
+showMarks = input.bool(true, "Показывать стрелки", group=groupCore)
+showPanel = input.bool(true, "Показывать компактную панель", group=groupCore)
+
+groupMtf = "Старший таймфрейм"
+useMtf = input.bool(true, "Учитывать старший таймфрейм", group=groupMtf)
+higherTf = input.timeframe("15", "Таймфрейм подтверждения", group=groupMtf)
+
+// 1. Directional movement: net displacement relative to recent average range.
+avgRange = ta.sma(high[1] - low[1], window)
+netMove = close - close[window]
+momentumVote = not na(avgRange) and avgRange > syminfo.mintick ? netMove / (avgRange * math.sqrt(window)) : 0.0
+vMomentum = momentumVote > 0.18 ? 1 : momentumVote < -0.18 ? -1 : 0
+
+// 2. Candle control: close location and body direction.
+candleRange = math.max(high - low, syminfo.mintick)
+closeLocation = 2.0 * (close - low) / candleRange - 1.0
+bodyShare = (close - open) / candleRange
+pressureValue = closeLocation * 0.65 + bodyShare * 0.35
+vPressure = pressureValue > 0.25 ? 1 : pressureValue < -0.25 ? -1 : 0
+
+// 3. Confirmed swing structure.
+swingHigh = ta.pivothigh(high, 3, 3)
+swingLow = ta.pivotlow(low, 3, 3)
+lastHigh = ta.valuewhen(not na(swingHigh), swingHigh, 0)
+prevHigh = ta.valuewhen(not na(swingHigh), swingHigh, 1)
+lastLow = ta.valuewhen(not na(swingLow), swingLow, 0)
+prevLow = ta.valuewhen(not na(swingLow), swingLow, 1)
+structureUp = not na(lastHigh) and not na(prevHigh) and not na(lastLow) and not na(prevLow) and lastHigh > prevHigh and lastLow > prevLow
+structureDown = not na(lastHigh) and not na(prevHigh) and not na(lastLow) and not na(prevLow) and lastHigh < prevHigh and lastLow < prevLow
+vStructure = structureUp ? 1 : structureDown ? -1 : 0
+
+// 4. Expansion displacement: wide candle with directional body and close.
+rangeBase = ta.sma(high[1] - low[1], window)
+rangeRatio = not na(rangeBase) and rangeBase > syminfo.mintick ? candleRange / rangeBase : 0.0
+vDisplacement = rangeRatio > 1.35 and pressureValue > 0.35 ? 1 : rangeRatio > 1.35 and pressureValue < -0.35 ? -1 : 0
+
+// 5. Path efficiency: net travel compared with accumulated candle-to-candle path.
+stepMove = math.abs(ta.change(close))
+pathEstimate = ta.sma(stepMove, window) * window
+pathEfficiency = not na(pathEstimate) and pathEstimate > syminfo.mintick ? math.abs(netMove) / pathEstimate : 0.0
+vEfficiency = pathEfficiency > 0.55 and netMove > 0 ? 1 : pathEfficiency > 0.55 and netMove < 0 ? -1 : 0
+
+// 6. Higher-timeframe direction, using completed higher-timeframe bars.
+htfClose = request.security(syminfo.tickerid, higherTf, close[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+htfPrevious = request.security(syminfo.tickerid, higherTf, close[2], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+vMtf = not useMtf or na(htfClose) or na(htfPrevious) ? 0 : htfClose > htfPrevious ? 1 : htfClose < htfPrevious ? -1 : 0
+
+activeVotes = (vMomentum != 0 ? 1 : 0) + (vPressure != 0 ? 1 : 0) + (vStructure != 0 ? 1 : 0) + (vDisplacement != 0 ? 1 : 0) + (vEfficiency != 0 ? 1 : 0) + (vMtf != 0 ? 1 : 0)
+bullVotes = (vMomentum == 1 ? 1 : 0) + (vPressure == 1 ? 1 : 0) + (vStructure == 1 ? 1 : 0) + (vDisplacement == 1 ? 1 : 0) + (vEfficiency == 1 ? 1 : 0) + (vMtf == 1 ? 1 : 0)
+bearVotes = (vMomentum == -1 ? 1 : 0) + (vPressure == -1 ? 1 : 0) + (vStructure == -1 ? 1 : 0) + (vDisplacement == -1 ? 1 : 0) + (vEfficiency == -1 ? 1 : 0) + (vMtf == -1 ? 1 : 0)
+voteBalance = bullVotes - bearVotes
+agreement = activeVotes > 0 ? 100.0 * math.max(bullVotes, bearVotes) / activeVotes : 0.0
+consensusScore = activeVotes > 0 ? 100.0 * voteBalance / activeVotes : 0.0
+conflict = bullVotes > 0 and bearVotes > 0
+enoughEvidence = activeVotes >= minimumVotes
+strongBull = enoughEvidence and consensusScore >= decisionThreshold and agreement >= minAgreement and not conflict
+strongBear = enoughEvidence and consensusScore <= -decisionThreshold and agreement >= minAgreement and not conflict
+decision = strongBull ? "ПОКУПКА" : strongBear ? "ПРОДАЖА" : "ОЖИДАНИЕ"
+decisionColor = strongBull ? color.lime : strongBear ? color.red : color.orange
+confirmed = not confirmClose or barstate.isconfirmed
+
+plot(consensusScore, "Согласованность моделей (-100..+100)", display=display.data_window)
+plot(agreement, "Согласие активных моделей (%)", display=display.data_window)
+plot(activeVotes, "Количество активных моделей", display=display.data_window)
+plot(bullVotes, "Голоса за рост", display=display.data_window)
+plot(bearVotes, "Голоса за снижение", display=display.data_window)
+
+plotshape(showMarks and confirmed and strongBull, title="Решение: покупка", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="BUY", textcolor=color.lime)
+plotshape(showMarks and confirmed and strongBear, title="Решение: продажа", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="SELL", textcolor=color.red)
+
+var table panel = table.new(position.top_right, 2, 5, border_width=0)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "SNIPER CONS", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 10))
+    table.cell(panel, 1, 0, "V1", text_color=color.silver, text_size=size.tiny, bgcolor=color.new(color.black, 10))
+    table.cell(panel, 0, 1, "РЕШЕНИЕ", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 1, decision, text_color=decisionColor, text_size=size.tiny)
+    table.cell(panel, 0, 2, "Оценка", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 2, str.tostring(consensusScore, "#.0"), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 3, "Согласие", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 3, str.tostring(agreement, "#.0") + "%", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 4, "Голоса В/Н", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 4, str.tostring(bullVotes) + " / " + str.tostring(bearVotes) + "  (" + str.tostring(activeVotes) + ")", text_color=color.white, text_size=size.tiny)
+if barstate.islast and not showPanel
+    table.clear(panel, 0, 0, 1, 4)
+
+alertcondition(confirmed and strongBull, "SNIPER CONSENSUS: ПОКУПКА", "SNIPER CONSENSUS: модели согласованно указывают вверх.")
+alertcondition(confirmed and strongBear, "SNIPER CONSENSUS: ПРОДАЖА", "SNIPER CONSENSUS: модели согласованно указывают вниз.")
+alertcondition(confirmed and decision == "ОЖИДАНИЕ", "SNIPER CONSENSUS: ОЖИДАНИЕ", "SNIPER CONSENSUS: недостаточно согласованных подтверждений.")
+alertcondition(confirmed and conflict, "SNIPER CONSENSUS: КОНФЛИКТ", "SNIPER CONSENSUS: присутствуют противоположные голоса моделей.")
