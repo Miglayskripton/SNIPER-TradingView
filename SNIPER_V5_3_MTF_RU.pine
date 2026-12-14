@@ -518,6 +518,7 @@ var array<int> losses = array.new_int(TESTS*GROUPS,0)
 var array<int> ties = array.new_int(TESTS*GROUPS,0)
 var array<int> pending = array.new_int(TESTS,0)
 var array<int> skipped = array.new_int(TESTS,0)
+var array<int> queuedTotal = array.new_int(TESTS,0)
 var array<int> lastSignal = array.new_int(TESTS,na)
 var array<int> winStreak = array.new_int(TESTS,0)
 var array<int> lossStreak = array.new_int(TESTS,0)
@@ -750,6 +751,7 @@ if inTestWindow and minuteCoverage and ready and barstate.isconfirmed and sessio
                     mainCandidate := true
                 if f_memAllowed(id,engine,direction)
                     array.push(queue,Trade.new(id,direction,time_close,time_close+e*60000,na,grade,engine))
+                    array.set(queuedTotal,id,array.get(queuedTotal,id)+1)
                     array.set(pending,id,array.get(pending,id)+1)
                     array.set(lastSignal,id,bar_index)
                     if id==selected
@@ -1025,7 +1027,16 @@ winMain = f_w(selected,0)
 float pf = lossMain>0 ? winMain*payout/100.0/lossMain : na
 // Числовые показатели отчёта доступны в окне данных TradingView.
 // Они не рисуются поверх графика и не требуют оповещений.
+int queuedMain = array.get(queuedTotal,selected)
+int skippedMain = array.get(skipped,selected)
+int pendingMain = array.get(pending,selected)
+int auditDifference = queuedMain-nMain-skippedMain-pendingMain
+string auditStatus = auditDifference==0 ? "УЧЁТ СОШЁЛСЯ" : "РАСХОЖДЕНИЕ: "+str.tostring(auditDifference)
 plot(nMain, "ОТЧЁТ | Сделки", display=display.data_window)
+plot(queuedMain, "ОТЧЁТ | Создано сделок", display=display.data_window)
+plot(skippedMain, "ОТЧЁТ | Пропущено сделок", display=display.data_window)
+plot(pendingMain, "ОТЧЁТ | Ожидает результата", display=display.data_window)
+plot(auditDifference, "ОТЧЁТ | Сверка учёта (должно быть 0)", display=display.data_window)
 plot(winMain, "ОТЧЁТ | Победы", display=display.data_window)
 plot(lossMain, "ОТЧЁТ | Поражения", display=display.data_window)
 plot(f_d(selected,0), "ОТЧЁТ | Ничьи", display=display.data_window)
@@ -1267,6 +1278,9 @@ if barstate.islast
                 r := f_row(r,"СОСТОЯНИЕ РЫНКА",marketRegime,baseText,fontSize)
                 r := f_row(r,"СДЕЛКИ",str.tostring(nMain),baseText,fontSize)
                 r := f_row(r,"ПОБЕДЫ / ПОРАЖЕНИЯ / НИЧЬИ",str.tostring(winMain)+" / "+str.tostring(lossMain)+" / "+str.tostring(f_d(selected,0)),baseText,fontSize)
+                r := f_row(r,"СОЗДАНО / ЗАКРЫТО",str.tostring(queuedMain)+" / "+str.tostring(nMain),baseText,fontSize)
+                r := f_row(r,"ПРОПУЩЕНО / ОЖИДАЕТ",str.tostring(skippedMain)+" / "+str.tostring(pendingMain),baseText,fontSize)
+                r := f_row(r,"СВЕРКА УЧЁТА",auditStatus,auditDifference==0 ? buyColor : sellColor,fontSize)
                 r := f_row(r,"ДОЛЯ ПОБЕД",f_percent(wrMain),f_wrColor(wrMain),fontSize)
                 r := f_row(r,"БЕЗУБЫТОЧНЫЙ ПОРОГ",f_percent(breakEven),baseText,fontSize)
                 r := f_row(r,"ЧИСТЫЙ РЕЗУЛЬТАТ",str.tostring(profitMain,"0.00")+" ед.",f_profitColor(profitMain),fontSize)
