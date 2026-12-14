@@ -221,7 +221,8 @@ const string g8 = "08. СТАТИСТИКА И ПАМЯТЬ"
 showStats = input.bool(true, "Статистика", group=g8)
 payout = input.float(85, "Выплата, %", minval=1, maxval=100, group=g8)
 tieRefund = input.bool(true, "Возврат при ничьей", group=g8)
-dateFilterInput = input.bool(false, "Период теста", group=g8)
+dateFilterInput = input.bool(false, "Период теста", group=g8,
+     tooltip="Включите, чтобы закрепить тест на постоянных датах и времени. Смещение по свечам при этом не применяется. Для повторной проверки используйте один и тот же интервал.")
 useDateFilter = dateFilterInput or (panelPage=="Исследование сигналов" and quantFixed)
 startDate = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Начало", group=g8)
 endDate = input.time(timestamp("31 Dec 2035 23:59 +0000"), "Конец", group=g8)
@@ -1305,7 +1306,7 @@ if barstate.islast
                     r := f_row(r,"РЕЗУЛЬТАТ ПРОВЕРКИ",str.tostring(f_w(selected,11)*payout/100.0-f_l(selected,11),"0.00")+" ед.",baseText,fontSize)
                 else
                     r := f_row(r,"ОБУЧЕНИЕ / ПРОВЕРКА","НЕ ВКЛЮЧЕНО",baseText,fontSize)
-                r := f_row(r,"ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                r := f_row(r,useDateFilter ? "ЗАКРЕПЛЁННЫЙ ПЕРИОД UTC" : "ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy HH:mm","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
                 if not useDateFilter
                     r := f_row(r,"СМЕЩЕНИЕ ТЕСТА",str.tostring(testOffset)+" свечей",baseText,fontSize)
                 r := f_row(r,"ТИП ДАННЫХ","ВИРТУАЛЬНЫЙ ТЕСТ",accentColor,fontSize)
