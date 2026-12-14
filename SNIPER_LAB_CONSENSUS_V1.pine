@@ -68,8 +68,8 @@ agreement = activeVotes > 0 ? 100.0 * math.max(bullVotes, bearVotes) / activeVot
 consensusScore = activeVotes > 0 ? 100.0 * voteBalance / activeVotes : 0.0
 conflict = bullVotes > 0 and bearVotes > 0
 enoughEvidence = activeVotes >= minimumVotes
-strongBull = enoughEvidence and consensusScore >= decisionThreshold and agreement >= minAgreement and not conflict
-strongBear = enoughEvidence and consensusScore <= -decisionThreshold and agreement >= minAgreement and not conflict
+strongBull = enoughEvidence and consensusScore >= decisionThreshold and agreement >= minAgreement
+strongBear = enoughEvidence and consensusScore <= -decisionThreshold and agreement >= minAgreement 
 decision = strongBull ? "ПОКУПКА" : strongBear ? "ПРОДАЖА" : "ОЖИДАНИЕ"
 decisionColor = strongBull ? color.lime : strongBear ? color.red : color.orange
 confirmed = not confirmClose or barstate.isconfirmed
