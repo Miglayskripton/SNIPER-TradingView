@@ -8,7 +8,7 @@ indicator("SNIPER V5.3 | МУЛЬТИТАЙМФРЕЙМЫ", shorttitle="SNIPER V
 // 01. Основные настройки
 const string g1 = "01. ОСНОВНЫЕ НАСТРОЙКИ"
 mode = input.string("БЫСТРЫЙ", "Режим торговли", options=["БЫСТРЫЙ", "СБАЛАНСИРОВАННЫЙ", "СТРОГИЙ", "SNIPER M1 FAST"], group=g1,
-     tooltip="БЫСТРЫЙ: больше возможностей, мягче подтверждение. СБАЛАНСИРОВАННЫЙ: средний отбор. СТРОГИЙ: максимальное подтверждение. Режимы не гарантируют прибыль.")
+     tooltip="БЫСТРЫЙ: больше возможностей. СБАЛАНСИРОВАННЫЙ: средний отбор. СТРОГИЙ: максимальное подтверждение. SNIPER M1 FAST: отдельная логика только на M1; на других интервалах работает как БЫСТРЫЙ. Режимы не гарантируют прибыль.")
 expiration = input.int(1, "Экспирация, минут", minval=1, maxval=5, group=g1)
 cooldown = 2
 smartCooldown = true
@@ -722,7 +722,7 @@ f_directionBlock(int m,int d,bool variant) =>
     bool strict = m>=2
     float score = variant ? (buy ? newBullScore : newBearScore) : (buy ? oldBullScore : oldBearScore)
     float opposite = variant ? (buy ? newBearScore : newBullScore) : (buy ? oldBearScore : oldBullScore)
-    bool m1FastChart = chartSeconds == 60 and mode == "SNIPER M1 FAST"
+    bool m1FastChart = chartSeconds == 60 and mode == "SNIPER M1 FAST" and m == 0
     int higherAligned = buy ? (mtf5==1 ? 1 : 0)+(mtf15==1 ? 1 : 0) : (mtf5==-1 ? 1 : 0)+(mtf15==-1 ? 1 : 0)
     int higherOpposed = buy ? (mtf5==-1 ? 1 : 0)+(mtf15==-1 ? 1 : 0) : (mtf5==1 ? 1 : 0)+(mtf15==1 ? 1 : 0)
     if m1FastChart
