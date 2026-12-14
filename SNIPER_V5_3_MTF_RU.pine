@@ -21,7 +21,7 @@ testOffset = input.int(0, "Смещение теста, свечей", minval=0,
      tooltip="0 — последние свечи; 500 — предыдущий участок; 1000 — ещё более старый участок. При включённом периоде по датам смещение не применяется.")
 standardScope = input.string("Экспирации", "Стандартный: сравнение", options=["Экспирации", "Режимы"], group=gp)
 const string gx = "10. НОВЫЙ АЛГОРИТМ И СРАВНЕНИЕ"
-algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4"], group=gx)
+algorithm = input.string("V4.3", "Алгоритм графика", options=["V4.3", "V4.4", "V4.5"], group=gx)
 newTrend = input.bool(true, "Тренд 3.0", group=gx)
 newPull = input.bool(true, "Откат 3.0", group=gx)
 newReversal = input.bool(true, "Разворот 3.0", group=gx)
@@ -119,6 +119,9 @@ useTrend = input.bool(true, "Модуль тренда", group=g5)
 usePullback = input.bool(true, "Модуль отката", group=g5)
 useReversal = input.bool(true, "Модуль разворота", group=g5)
 useBreakout = input.bool(true, "Модуль пробоя", group=g5)
+useRetest = input.bool(true, "Повторный тест пробитого уровня", group=g5)
+retestBars = input.int(5, "Окно повторного теста, баров", minval=1, maxval=10, group=g5)
+retestToleranceATR = input.float(0.15, "Допуск касания уровня, ATR", minval=0.05, maxval=0.5, step=0.05, group=g5)
 useStructure = input.bool(true, "Структура рынка", group=g5)
 useLiquidity = input.bool(true, "Поиск ликвидности", group=g5)
 useMomentum = input.bool(true, "Модуль импульса", group=g5)
@@ -447,6 +450,18 @@ float rb44 = newReversal ? (useReversal and revUp44 ? 40+f_pts(bullTrap,15)+f_pt
 float rs44 = newReversal ? (useReversal and revDown44 ? 40+f_pts(bearTrap,15)+f_pts(useRSI and bearRSIRev,15)+f_pts(useMomentum and bearAcceleration,15)+f_pts(rangeMarket,10)+f_pts(bearQuality,5) : 0.0) : revSell
 float bb44 = newBreakout ? (useBreakout and bullBreak and close-breakHigh>=atrSafe*0.08 and closePosition>=0.75 and bodyRatio>=0.50 ? 40+f_pts(useMomentum and bullMomentum,20)+f_pts(bullTrend,15)+f_pts(adx>adx[1],15)+f_pts(useMTF and bullVotes>=2,10) : 0.0) : breakBuy
 float bs44 = newBreakout ? (useBreakout and bearBreak and breakLow-close>=atrSafe*0.08 and closePosition<=0.25 and bodyRatio>=0.50 ? 40+f_pts(useMomentum and bearMomentum,20)+f_pts(bearTrend,15)+f_pts(adx>adx[1],15)+f_pts(useMTF and bearVotes>=2,10) : 0.0) : breakSell
+// V4.5: повторный тест уровня после подтверждённого пробоя. Сигнал только после закрытия свечи.
+int bullBreakAge = ta.barssince(bullBreak)
+int bearBreakAge = ta.barssince(bearBreak)
+float lastBullBreakLevel = ta.valuewhen(bullBreak, breakHigh, 0)
+float lastBearBreakLevel = ta.valuewhen(bearBreak, breakLow, 0)
+float retestTolerance = atrSafe * retestToleranceATR
+bool bullRetest = useRetest and useBreakout and not na(bullBreakAge) and bullBreakAge>=1 and bullBreakAge<=retestBars and not na(lastBullBreakLevel) and low<=lastBullBreakLevel+retestTolerance and low>=lastBullBreakLevel-retestTolerance*1.5 and close>lastBullBreakLevel and close>open and closePosition>=0.65
+bool bearRetest = useRetest and useBreakout and not na(bearBreakAge) and bearBreakAge>=1 and bearBreakAge<=retestBars and not na(lastBearBreakLevel) and high>=lastBearBreakLevel-retestTolerance and high<=lastBearBreakLevel+retestTolerance*1.5 and close<lastBearBreakLevel and close<open and closePosition<=0.35
+float retestBuyScore = bullRetest ? 45+f_pts(bullQuality,15)+f_pts(useMomentum and bullMomentum,15)+f_pts(bullTrend,10)+f_pts(useMTF and bullVotes>=2,10)+f_pts(adx>adx[1],5) : 0.0
+float retestSellScore = bearRetest ? 45+f_pts(bearQuality,15)+f_pts(useMomentum and bearMomentum,15)+f_pts(bearTrend,10)+f_pts(useMTF and bearVotes>=2,10)+f_pts(adx>adx[1],5) : 0.0
+float bb45 = algorithm=="V4.5" ? math.max(bb44,retestBuyScore) : bb44
+float bs45 = algorithm=="V4.5" ? math.max(bs44,retestSellScore) : bs44
 if not useTrend
     tb44 := 0.0
     ts44 := 0.0
@@ -468,11 +483,11 @@ if newGrade
     rs44 *= (not useRSI or bearRSIRev) and (not useMomentum or bearAcceleration) ? 1.0 : 0.85
     bb44 *= (not useMomentum or bullMomentum) ? 1.0 : 0.85
     bs44 *= (not useMomentum or bearMomentum) ? 1.0 : 0.85
-newBullScore = math.max(math.max(tb44,pb44),math.max(rb44,bb44))
-newBearScore = math.max(math.max(ts44,ps44),math.max(rs44,bs44))
+newBullScore = math.max(math.max(tb44,pb44),math.max(rb44,bb45))
+newBearScore = math.max(math.max(ts44,ps44),math.max(rs44,bs45))
 newBullEngine = newBullScore<=0 ? -1 : newBullScore==tb44 ? 0 : newBullScore==pb44 ? 1 : newBullScore==rb44 ? 2 : 3
 newBearEngine = newBearScore<=0 ? -1 : newBearScore==ts44 ? 0 : newBearScore==ps44 ? 1 : newBearScore==rs44 ? 2 : 3
-isNew = algorithm=="V4.4"
+isNew = algorithm!="V4.3"
 bullScore = isNew ? newBullScore : oldBullScore
 bearScore = isNew ? newBearScore : oldBearScore
 bullEngine = isNew ? newBullEngine : oldBullEngine
