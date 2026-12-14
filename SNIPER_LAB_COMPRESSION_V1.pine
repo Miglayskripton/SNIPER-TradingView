@@ -1,0 +1,53 @@
+//@version=6
+indicator("SNIPER LAB COMPRESSION V1", shorttitle="SNIPER COMP V1", overlay=false, precision=1)
+
+// SNIPER LAB — оценка устойчивого сжатия ценового диапазона.
+// Сопоставляет средний диапазон свечей и общий ценовой размах двух соседних окон.
+// Высокое сжатие не предсказывает направление и не гарантирует последующий пробой.
+
+int window = input.int(12, "Длина окна", minval=4, maxval=50)
+float contractionThreshold = input.float(0.75, "Порог сжатия к прошлому окну", minval=0.2, maxval=0.95, step=0.05)
+float strongThreshold = input.float(0.55, "Порог сильного сжатия", minval=0.2, maxval=0.9, step=0.05)
+float minimumOverlap = input.float(1.25, "Минимальная плотность перекрытия", minval=1.0, maxval=3.0, step=0.05)
+bool confirmClose = input.bool(true, "Подтверждать после закрытия свечи")
+
+float candleRange = math.max(high - low, syminfo.mintick)
+float recentAverageRange = ta.sma(candleRange, window)
+float priorAverageRange = recentAverageRange[window]
+
+float recentSpan = ta.highest(high, window) - ta.lowest(low, window)
+float priorSpan = (ta.highest(high[window], window) - ta.lowest(low[window], window))
+
+float rangeRatio = priorAverageRange > 0 ? recentAverageRange / priorAverageRange : na
+float spanRatio = priorSpan > 0 ? recentSpan / priorSpan : na
+float overlapDensity = recentSpan > 0 ? recentAverageRange * window / recentSpan : na
+
+bool enoughData = not na(rangeRatio) and not na(spanRatio) and not na(overlapDensity)
+float rangeContraction = enoughData ? math.max(0.0, math.min(1.0, (1.0 - rangeRatio) / (1.0 - contractionThreshold))) : 0.0
+float spanContraction = enoughData ? math.max(0.0, math.min(1.0, 1.0 - spanRatio)) : 0.0
+float overlapScore = enoughData ? math.max(0.0, math.min(1.0, (overlapDensity - 1.0) / (minimumOverlap - 1.0))) : 0.0
+
+float compressionScore = (rangeContraction * 45.0 + spanContraction * 35.0 + overlapScore * 20.0)
+bool compressionActive = enoughData and rangeRatio <= contractionThreshold and spanRatio < 1.0 and overlapDensity >= minimumOverlap
+bool strongCompression = compressionActive and rangeRatio <= strongThreshold
+bool confirmed = not confirmClose or barstate.isconfirmed
+
+string stateText = not enoughData ? "НЕДОСТАТОЧНО ДАННЫХ" : strongCompression ? "СИЛЬНОЕ СЖАТИЕ" : compressionActive ? "СЖАТИЕ" : "СЖАТИЕ НЕ ПОДТВЕРЖДЕНО"
+color stateColor = strongCompression ? color.orange : compressionActive ? color.yellow : color.silver
+
+plot(compressionScore, "Оценка сжатия", color=compressionActive ? color.orange : color.gray, style=plot.style_columns, linewidth=2)
+hline(50, "Средний уровень", color=color.new(color.gray, 75), linestyle=hline.style_dotted)
+hline(75, "Высокая оценка", color=color.new(color.orange, 55), linestyle=hline.style_dashed)
+plot(rangeRatio * 100.0, "Средний диапазон к прошлому окну (%)", color=color.new(color.blue, 100), display=display.data_window)
+plot(spanRatio * 100.0, "Общий размах к прошлому окну (%)", color=color.new(color.purple, 100), display=display.data_window)
+plot(overlapDensity, "Плотность перекрытия", color=color.new(color.gray, 100), display=display.data_window)
+
+var table panel = table.new(position.top_right, 1, 3, border_width=0)
+if barstate.islast
+    table.cell(panel, 0, 0, "SNIPER COMPRESSION", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, stateText, text_color=stateColor, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 2, "R " + str.tostring(rangeRatio, "#.00") + " · S " + str.tostring(spanRatio, "#.00"), text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+
+alertcondition(confirmed and compressionActive and not compressionActive[1], "SNIPER COMP: начало сжатия", "SNIPER COMPRESSION: обнаружено сжатие диапазона цены")
+alertcondition(confirmed and strongCompression and not strongCompression[1], "SNIPER COMP: сильное сжатие", "SNIPER COMPRESSION: обнаружено сильное сжатие цены")
+alertcondition(confirmed and compressionActive and not strongCompression, "SNIPER COMP: сжатие активно", "SNIPER COMPRESSION: сжатие цены остаётся активным")
