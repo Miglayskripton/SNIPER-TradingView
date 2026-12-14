@@ -1,0 +1,79 @@
+//@version=6
+indicator("SNIPER LAB LIQUIDITY V1", shorttitle="SNIPER LIQ V1", overlay=true, precision=5)
+
+// SNIPER LAB — оценка локальных пулов ликвидности и их захвата.
+// Уровни строятся по подтверждённым pivot-точкам.
+// Sweep — выход за уровень с закрытием обратно за ним; это признак, не гарантия разворота.
+
+int pivotLength = input.int(3, "Чувствительность уровней", minval=2, maxval=20)
+float tolerancePct = input.float(0.04, "Допуск равных уровней (%)", minval=0.005, maxval=1.0, step=0.005)
+float sweepPct = input.float(0.01, "Минимальный вынос (%)", minval=0.001, maxval=0.5, step=0.001)
+bool showLevels = input.bool(true, "Показывать последние уровни")
+bool showMarks = input.bool(true, "Показывать захваты ликвидности")
+bool showPanel = input.bool(true, "Показывать компактную панель")
+
+float pivotHigh = ta.pivothigh(high, pivotLength, pivotLength)
+float pivotLow = ta.pivotlow(low, pivotLength, pivotLength)
+
+var float lastHighLevel = na
+var float priorHighLevel = na
+var float lastLowLevel = na
+var float priorLowLevel = na
+var int highLevelBar = na
+var int lowLevelBar = na
+var int equalHighCount = 0
+var int equalLowCount = 0
+
+float tolerance = close * tolerancePct / 100.0
+
+if not na(pivotHigh)
+    priorHighLevel := lastHighLevel
+    bool equalHigh = not na(lastHighLevel) and math.abs(pivotHigh - lastHighLevel) <= tolerance
+    equalHighCount := equalHigh ? equalHighCount + 1 : 1
+    lastHighLevel := pivotHigh
+    highLevelBar := bar_index
+
+if not na(pivotLow)
+    priorLowLevel := lastLowLevel
+    bool equalLow = not na(lastLowLevel) and math.abs(pivotLow - lastLowLevel) <= tolerance
+    equalLowCount := equalLow ? equalLowCount + 1 : 1
+    lastLowLevel := pivotLow
+    lowLevelBar := bar_index
+
+float highSweepDistance = not na(lastHighLevel) ? lastHighLevel * sweepPct / 100.0 : na
+float lowSweepDistance = not na(lastLowLevel) ? lastLowLevel * sweepPct / 100.0 : na
+
+bool canSweepHigh = not na(highLevelBar) and bar_index > highLevelBar
+bool canSweepLow = not na(lowLevelBar) and bar_index > lowLevelBar
+
+bool buySideSweep = canSweepHigh and high > lastHighLevel + highSweepDistance and close < lastHighLevel
+bool sellSideSweep = canSweepLow and low < lastLowLevel - lowSweepDistance and close > lastLowLevel
+
+bool equalHighPool = equalHighCount >= 2
+bool equalLowPool = equalLowCount >= 2
+int poolScore = (equalHighPool ? 25 : 0) + (equalLowPool ? 25 : 0) + (buySideSweep ? 25 : 0) + (sellSideSweep ? 25 : 0)
+
+string liquidityState = buySideSweep and sellSideSweep ? "ДВОЙНОЙ ЗАХВАТ" : buySideSweep ? "ЗАХВАТ ВЕРХНЕЙ ЛИКВИДНОСТИ" : sellSideSweep ? "ЗАХВАТ НИЖНЕЙ ЛИКВИДНОСТИ" : equalHighPool and equalLowPool ? "ДВА ПУЛА УРОВНЕЙ" : equalHighPool ? "ПУЛ НАД МАКСИМУМАМИ" : equalLowPool ? "ПУЛ ПОД МИНИМУМАМИ" : "ЯВНЫЙ ЗАХВАТ НЕ ВЫЯВЛЕН"
+color liquidityColor = buySideSweep ? color.orange : sellSideSweep ? color.aqua : color.silver
+
+plot(showLevels ? lastHighLevel : na, "Последний максимум — верхняя ликвидность", color=color.new(color.red, 25), style=plot.style_linebr, linewidth=1)
+plot(showLevels ? lastLowLevel : na, "Последний минимум — нижняя ликвидность", color=color.new(color.lime, 25), style=plot.style_linebr, linewidth=1)
+plotshape(showMarks and buySideSweep, title="Захват верхней ликвидности", style=shape.triangledown, location=location.abovebar, color=color.orange, size=size.tiny, text="BSL")
+plotshape(showMarks and sellSideSweep, title="Захват нижней ликвидности", style=shape.triangleup, location=location.belowbar, color=color.aqua, size=size.tiny, text="SSL")
+
+plot(poolScore, "Оценка событий ликвидности", color=color.new(color.blue, 100), display=display.data_window)
+plot(equalHighCount, "Последовательность близких максимумов", color=color.new(color.red, 100), display=display.data_window)
+plot(equalLowCount, "Последовательность близких минимумов", color=color.new(color.lime, 100), display=display.data_window)
+
+var table panel = table.new(position.top_right, 1, 3, border_width=0)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "SNIPER LIQUIDITY", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, liquidityState, text_color=liquidityColor, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 2, "ПУЛЫ " + str.tostring(equalHighCount) + "/" + str.tostring(equalLowCount) + " · " + str.tostring(poolScore), text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+else if barstate.islast
+    table.clear(panel, 0, 0, 0, 2)
+
+alertcondition(buySideSweep, "SNIPER LIQ: захват верхней ликвидности", "SNIPER LIQUIDITY: цена вынесла верхний уровень и закрылась ниже него")
+alertcondition(sellSideSweep, "SNIPER LIQ: захват нижней ликвидности", "SNIPER LIQUIDITY: цена вынесла нижний уровень и закрылась выше него")
+alertcondition(equalHighPool and not equalHighPool[1], "SNIPER LIQ: пул равных максимумов", "SNIPER LIQUIDITY: сформирован пул близких максимумов")
+alertcondition(equalLowPool and not equalLowPool[1], "SNIPER LIQ: пул равных минимумов", "SNIPER LIQUIDITY: сформирован пул близких минимумов")
