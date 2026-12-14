@@ -222,8 +222,10 @@ showStats = input.bool(true, "Статистика", group=g8)
 payout = input.float(85, "Выплата, %", minval=1, maxval=100, group=g8)
 tieRefund = input.bool(true, "Возврат при ничьей", group=g8)
 dateFilterInput = input.bool(false, "Период теста", group=g8,
-     tooltip="Включите, чтобы закрепить тест на постоянных датах и времени. Смещение по свечам при этом не применяется. Для повторной проверки используйте один и тот же интервал.")
-useDateFilter = dateFilterInput or (panelPage=="Исследование сигналов" and quantFixed)
+     tooltip="Ограничивает тест выбранными датами UTC. Смещение по свечам не применяется.")
+replayTestInput = input.bool(false, "Тест через повтор свечей", group=g8,
+     tooltip="Включите перед запуском Bar Replay. Укажите начало и конец периода ниже. Отчёт будет накапливать результаты по мере движения повтора; учитываются только сигналы внутри выбранных дат.")
+useDateFilter = dateFilterInput or replayTestInput or (panelPage=="Исследование сигналов" and quantFixed)
 startDate = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Начало", group=g8)
 endDate = input.time(timestamp("31 Dec 2035 23:59 +0000"), "Конец", group=g8)
 memoryMonitor = input.bool(true, "Память: сбор в стандартном и полном режимах", group=g8)
@@ -515,7 +517,15 @@ bool qOos = quantAutoSplit and not useDateFilter ? bar_index>=qSplitBar : time_c
 bool qCross = quantAutoSplit and not useDateFilter ? false : time_close<qSplitTime and time_close+expiration*60000>qSplitTime
 var int qObservedSplit = na
 var int actualStart = na
-if inTestWindow and testWindowHistoryReady and (not useDateFilter or time_close>=startDate) and na(actualStart)
+var int dateWindowBars = 0
+var int dateWindowFirstTime = na
+var int dateWindowLastTime = na
+if useDateFilter and time_close>=startDate and time_close<=endDate
+    dateWindowBars += 1
+    if na(dateWindowFirstTime)
+        dateWindowFirstTime := time_close
+    dateWindowLastTime := time_close
+if inTestWindow and testWindowHistoryReady and (not useDateFilter or (time_close>=startDate and time_close<=endDate)) and na(actualStart)
     actualStart := time_close
 const int TESTS = 40
 const int GROUPS = 12
@@ -1313,7 +1323,10 @@ if barstate.islast
                     r := f_row(r,"РЕЗУЛЬТАТ ПРОВЕРКИ",str.tostring(f_w(selected,11)*payout/100.0-f_l(selected,11),"0.00")+" ед.",baseText,fontSize)
                 else
                     r := f_row(r,"ОБУЧЕНИЕ / ПРОВЕРКА","НЕ ВКЛЮЧЕНО",baseText,fontSize)
-                r := f_row(r,useDateFilter ? "ЗАКРЕПЛЁННЫЙ ПЕРИОД UTC" : "ПЕРИОД ТЕСТА",useDateFilter ? str.format_time(startDate,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy HH:mm","Etc/UTC") : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                r := f_row(r,useDateFilter ? "ПЕРИОД ТЕСТА UTC" : "ПЕРИОД ТЕСТА",useDateFilter ? (na(dateWindowFirstTime) ? "ОЖИДАНИЕ НАЧАЛА" : str.format_time(dateWindowFirstTime,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+(na(dateWindowLastTime) ? "-" : str.format_time(dateWindowLastTime,"dd.MM.yyyy HH:mm","Etc/UTC"))) : str.tostring(historyDepth)+" свечей",baseText,fontSize)
+                if useDateFilter
+                    r := f_row(r,"СВЕЧЕЙ ОБРАБОТАНО",str.tostring(dateWindowBars),baseText,fontSize)
+                    r := f_row(r,"ЗАДАННЫЕ ДАТЫ UTC",str.format_time(startDate,"dd.MM.yyyy HH:mm","Etc/UTC")+" — "+str.format_time(endDate,"dd.MM.yyyy HH:mm","Etc/UTC"),baseText,fontSize)
                 if not useDateFilter
                     r := f_row(r,"СМЕЩЕНИЕ ТЕСТА",str.tostring(testOffset)+" свечей",baseText,fontSize)
                     r := f_row(r,"ДОСТУПНО СВЕЧЕЙ",str.tostring(actualWindowBars)+" / "+str.tostring(historyDepth)+(testWindowHistoryReady ? "" : " — НЕДОСТАТОЧНО ИСТОРИИ"),testWindowHistoryReady ? baseText : color.red,fontSize)
