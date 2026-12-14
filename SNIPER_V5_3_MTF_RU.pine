@@ -138,57 +138,57 @@ pullbackATR = 0.35
 const string g6 = "06. ПОКАЗАТЕЛИ ПАНЕЛИ"
 panelPage = input.string("Отчёт", "Страница панели", options=["Основная", "Отчёт", "Время", "Режимы", "Экспирации", "Сценарии", "Память", "Все 20 тестов", "Сравнение версий", "Исследование сигналов"], group=g6)
 fullPageMode = "A+B+C"
-customRows = false
-rowHeader = true
-rowMode = true
-rowExpiration = false
-rowStatus = true
-rowMarket = false
-rowScenario = false
-rowScores = true
-rowBuyScore = false
-rowSellScore = false
-rowGrades = false
-rowMTF = false
-rowM1 = true
-rowM5 = true
-rowM15 = true
-rowM30 = true
-rowH1 = true
-rowH4 = true
-rowD1 = true
-rowADX = false
-rowCHOP = false
-rowATR = false
-rowRSI = false
-rowSession = false
-rowTrades = true
-rowWLD = true
-rowWins = false
-rowLosses = false
-rowTies = false
-rowWinRate = true
-rowBuyWR = false
-rowSellWR = false
-rowA = false
-rowB = false
-rowC = false
-rowTrendWR = false
-rowPullbackWR = false
-rowReversalWR = false
-rowBreakoutWR = false
-rowProfit = true
-rowBE = false
-rowExpectancy = false
-rowDrawdown = false
-rowStreaks = false
-rowPF = false
-rowQueue = false
-rowCooldown = false
-rowTimer = true
-rowEntry = false
-rowMemory = false
-rowResearch = false
+customRows = input.bool(false, "Ручной выбор показателей", group=g6, tooltip="Включите, чтобы самостоятельно выбирать, какие строки показывать на странице «Основная». При выключении используются настройки профиля устройства.")
+rowHeader = input.bool(true, "Заголовок панели", group=g6)
+rowMode = input.bool(true, "Режим", group=g6)
+rowExpiration = input.bool(false, "Экспирация", group=g6)
+rowStatus = input.bool(true, "Статус сигнала", group=g6)
+rowMarket = input.bool(false, "Состояние рынка", group=g6)
+rowScenario = input.bool(false, "Сценарий", group=g6)
+rowScores = input.bool(true, "Общие баллы вверх/вниз", group=g6)
+rowBuyScore = input.bool(false, "Баллы вверх", group=g6)
+rowSellScore = input.bool(false, "Баллы вниз", group=g6)
+rowGrades = input.bool(false, "Классы вверх/вниз", group=g6)
+rowMTF = input.bool(false, "Сводка таймфреймов", group=g6)
+rowM1 = input.bool(true, "Направление M1", group=g6)
+rowM5 = input.bool(true, "Направление M5", group=g6)
+rowM15 = input.bool(true, "Направление M15", group=g6)
+rowM30 = input.bool(true, "Направление M30", group=g6)
+rowH1 = input.bool(true, "Направление H1", group=g6)
+rowH4 = input.bool(true, "Направление H4", group=g6)
+rowD1 = input.bool(true, "Направление D1", group=g6)
+rowADX = input.bool(false, "ADX", group=g6)
+rowCHOP = input.bool(false, "Боковик CHOP", group=g6)
+rowATR = input.bool(false, "Волатильность ATR", group=g6)
+rowRSI = input.bool(false, "RSI", group=g6)
+rowSession = input.bool(false, "Торговая сессия", group=g6)
+rowTrades = input.bool(true, "Количество сделок", group=g6)
+rowWLD = input.bool(true, "Победы / поражения / ничьи", group=g6)
+rowWins = input.bool(false, "Количество побед", group=g6)
+rowLosses = input.bool(false, "Количество поражений", group=g6)
+rowTies = input.bool(false, "Количество ничьих", group=g6)
+rowWinRate = input.bool(true, "Доля побед", group=g6)
+rowBuyWR = input.bool(false, "Результат сигналов вверх", group=g6)
+rowSellWR = input.bool(false, "Результат сигналов вниз", group=g6)
+rowA = input.bool(false, "Статистика класса A", group=g6)
+rowB = input.bool(false, "Статистика класса B", group=g6)
+rowC = input.bool(false, "Статистика класса C", group=g6)
+rowTrendWR = input.bool(false, "Результат сценария «Тренд»", group=g6)
+rowPullbackWR = input.bool(false, "Результат сценария «Откат»", group=g6)
+rowReversalWR = input.bool(false, "Результат сценария «Разворот»", group=g6)
+rowBreakoutWR = input.bool(false, "Результат сценария «Пробой»", group=g6)
+rowProfit = input.bool(true, "Чистый результат", group=g6)
+rowBE = input.bool(false, "Безубыточный порог", group=g6)
+rowExpectancy = input.bool(false, "Средний результат на сделку", group=g6)
+rowDrawdown = input.bool(false, "Максимальная просадка", group=g6)
+rowStreaks = input.bool(false, "Серии побед / поражений", group=g6)
+rowPF = input.bool(false, "Коэффициент прибыли", group=g6)
+rowQueue = input.bool(false, "Очередь / пропуски", group=g6)
+rowCooldown = input.bool(false, "Пауза между сигналами", group=g6)
+rowTimer = input.bool(true, "Таймер", group=g6)
+rowEntry = input.bool(false, "Цена входа", group=g6)
+rowMemory = input.bool(false, "Память алгоритма", group=g6)
+rowResearch = input.bool(false, "Исследование экспираций", group=g6)
 f_visible(bool manual, bool mob, bool tab, bool pc) => customRows or device == "Свой" ? manual : phone ? mob : tablet ? tab : pc
 
 // 07. Дизайн
@@ -1237,8 +1237,7 @@ if barstate.islast
                 r := f_addRow(r,f_visible(rowPF,false,false,true),"КОЭФ. ПРИБЫЛИ",na(pf) ? (winMain>0 ? "∞" : "-") : str.tostring(pf,"0.00"),baseText)
                 r := f_addRow(r,f_visible(rowQueue,false,false,false),"ОЧЕРЕДЬ/ПРОПУСКИ",str.tostring(array.get(pending,selected))+"/"+str.tostring(array.get(skipped,selected)),baseText)
             r := f_addRow(r,f_visible(rowCooldown,false,false,false),"ПАУЗА",str.tostring(f_pause(selectedMode)),baseText)
-            if rowResearch
-                r := f_row(r,"ИССЛ. ЭКСП.",f_bestExpiry(),accentColor,fontSize)
+            r := f_addRow(r,f_visible(rowResearch,false,false,false),"ИССЛ. ЭКСП.",f_bestExpiry(),accentColor)
             r := f_addRow(r,f_visible(rowMemory,false,false,true),"ПАМЯТЬ",useMemory ? "ВКЛ." : memoryActive ? "НАБЛЮДЕНИЕ" : "ВЫКЛ.",accentColor)
         else if showStats
             if panelPage=="Исследование сигналов"
