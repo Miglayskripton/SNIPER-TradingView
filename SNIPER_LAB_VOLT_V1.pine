@@ -1,0 +1,99 @@
+//@version=6
+indicator("SNIPER LAB | VOLT", shorttitle="SNIPER VOLT", overlay=false, precision=1)
+
+// SNIPER LAB: отдельная экспериментальная модель сжатия и расширения волатильности.
+// VOLT оценивает только режим диапазона цены. Он НЕ определяет направление сделки.
+// Не использует ATR, Bollinger, EMA или готовые индикаторные формулы.
+// Не меняет SNIPER V5.3 и не объединён с MOMENTUM/PRESSURE.
+
+// 01. НАСТРОЙКИ
+const string g1 = "01. НАСТРОЙКИ"
+onlyM1 = input.bool(true, "Работать только на M1", group=g1)
+window = input.int(24, "Окно базового диапазона", minval=5, maxval=100, group=g1)
+memoryHold = input.float(0.72, "Удержание состояния", minval=0.10, maxval=0.95, step=0.01, group=g1)
+counterResponse = input.float(0.42, "Реакция на смену режима", minval=0.05, maxval=0.90, step=0.01, group=g1)
+compressionLevel = input.float(22, "Порог сжатия", minval=5, maxval=70, step=1, group=g1)
+expansionLevel = input.float(22, "Порог расширения", minval=5, maxval=70, step=1, group=g1)
+strongLevel = input.float(55, "Порог сильного режима", minval=20, maxval=95, step=1, group=g1)
+confirmedOnly = input.bool(true, "Фиксировать после закрытия свечи", group=g1)
+
+const string g2 = "02. ОТОБРАЖЕНИЕ"
+showPanel = input.bool(true, "Компактная панель", group=g2)
+showLevels = input.bool(true, "Показывать пороги", group=g2)
+
+// 03. ТЕКУЩИЙ ДИАПАЗОН
+// Используется полный диапазон с учётом ценового разрыва относительно прошлого закрытия.
+float previousClose = nz(close[1], close)
+float currentRange = math.max(high - low, math.max(math.abs(high - previousClose), math.abs(low - previousClose)))
+currentRange := math.max(currentRange, syminfo.mintick)
+
+// 04. СОБСТВЕННАЯ БАЗА ИЗ ПРОШЛЫХ СВЕЧЕЙ
+// Текущая свеча не входит в базу, поэтому не размывает собственное сравнение.
+float rangeSum = 0.0
+int validBars = 0
+for i = 1 to window
+    float pastRange = high[i] - low[i]
+    float pastClose = nz(close[i + 1], close[i])
+    float pastTrueRange = math.max(pastRange, math.max(math.abs(high[i] - pastClose), math.abs(low[i] - pastClose)))
+    if not na(pastTrueRange) and pastTrueRange > 0
+        rangeSum += pastTrueRange
+        validBars += 1
+float baselineRange = validBars > 0 ? rangeSum / validBars : na
+float rangeRatio = not na(baselineRange) and baselineRange > 0 ? currentRange / baselineRange : 1.0
+
+// 05. МОДЕЛЬ РЕЖИМА VOLT
+// Симметричное преобразование отношения диапазонов:
+// ниже базы — сжатие (минус), выше базы — расширение (плюс).
+// Нелинейное усиление отделяет заметные отклонения от обычного шума.
+float boundedRatio = math.max(0.10, math.min(5.0, rangeRatio))
+float normalizedChange = (boundedRatio - 1.0) / (boundedRatio + 1.0)
+float rawVolt = math.max(-100.0, math.min(100.0, normalizedChange * 250.0))
+
+// Память помогает отличать единичный всплеск от формирующегося режима.
+// При переходе от сжатия к расширению (и обратно) реакция ускоряется.
+var float voltMemory = 0.0
+float previousVolt = nz(voltMemory[1], 0.0)
+bool sameRegime = previousVolt == 0.0 or rawVolt * previousVolt >= 0.0
+float activeRetention = sameRegime ? memoryHold : counterResponse
+voltMemory := previousVolt * activeRetention + rawVolt * (1.0 - activeRetention)
+float voltValue = math.max(-100.0, math.min(100.0, voltMemory))
+
+// 06. ДОПУСК И СОСТОЯНИЕ
+bool timeframeAllowed = not onlyM1 or (timeframe.isminutes and timeframe.multiplier == 1)
+bool barAllowed = not confirmedOnly or barstate.isconfirmed
+bool active = timeframeAllowed
+float visibleVolt = active ? voltValue : na
+bool compression = active and barAllowed and voltValue <= -compressionLevel
+bool expansion = active and barAllowed and voltValue >= expansionLevel
+bool strongCompression = compression and voltValue <= -strongLevel
+bool strongExpansion = expansion and voltValue >= strongLevel
+
+string regimeText = not timeframeAllowed ? "НУЖЕН M1" : strongExpansion ? "СИЛЬНОЕ РАСШИРЕНИЕ" : expansion ? "РАСШИРЕНИЕ" : strongCompression ? "СИЛЬНОЕ СЖАТИЕ" : compression ? "СЖАТИЕ" : "ОБЫЧНЫЙ РЕЖИМ"
+color regimeColor = not timeframeAllowed ? color.gray : expansion ? color.new(color.orange, 15) : compression ? color.new(color.aqua, 15) : color.new(color.gray, 55)
+
+// 07. КОМПАКТНАЯ ВИЗУАЛИЗАЦИЯ
+color voltColor = voltValue >= 0 ? color.new(color.orange, 12) : color.new(color.aqua, 12)
+plot(visibleVolt, "SNIPER VOLT — режим волатильности", color=voltColor, style=plot.style_columns, linewidth=1)
+hline(0, "Базовый режим", color=color.new(color.gray, 65))
+plot(showLevels ? expansionLevel : na, "Порог расширения", color=color.new(color.orange, 65), linewidth=1)
+plot(showLevels ? -compressionLevel : na, "Порог сжатия", color=color.new(color.aqua, 65), linewidth=1)
+plot(showLevels ? strongLevel : na, "Сильное расширение", color=color.new(color.orange, 35), linewidth=1)
+plot(showLevels ? -strongLevel : na, "Сильное сжатие", color=color.new(color.aqua, 35), linewidth=1)
+
+// Точные значения доступны в окне данных, без дополнительных крупных таблиц.
+plot(voltValue, "Значение VOLT", display=display.data_window)
+plot(rangeRatio, "Текущий диапазон к базовому", display=display.data_window)
+
+// Панель занимает одну компактную ячейку и использует минимальный размер текста.
+var table voltTable = table.new(position.top_right, 1, 1, border_width=0)
+if barstate.islast
+    if showPanel
+        string panelText = regimeText + "  " + str.tostring(voltValue, "#.0")
+        table.cell(voltTable, 0, 0, panelText, text_color=color.white, bgcolor=regimeColor, text_size=size.tiny)
+    else
+        table.clear(voltTable, 0, 0, 0, 0)
+
+alertcondition(expansion and not expansion[1], "SNIPER VOLT: расширение", "SNIPER VOLT: формируется расширение диапазона | {{ticker}}")
+alertcondition(compression and not compression[1], "SNIPER VOLT: сжатие", "SNIPER VOLT: формируется сжатие диапазона | {{ticker}}")
+alertcondition(strongExpansion, "SNIPER VOLT: сильное расширение", "SNIPER VOLT: сильное расширение диапазона | {{ticker}}")
+alertcondition(strongCompression, "SNIPER VOLT: сильное сжатие", "SNIPER VOLT: сильное сжатие диапазона | {{ticker}}")
