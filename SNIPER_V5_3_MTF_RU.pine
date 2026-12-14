@@ -358,7 +358,7 @@ else if chartSeconds > 900
     mtf15 := request.security(syminfo.tickerid,"15",localDirection,lookahead=barmerge.lookahead_off)
 bullVotes = (mtf1 == 1 ? 1 : 0)+(mtf5 == 1 ? 1 : 0)+(mtf15 == 1 ? 1 : 0)
 bearVotes = (mtf1 == -1 ? 1 : 0)+(mtf5 == -1 ? 1 : 0)+(mtf15 == -1 ? 1 : 0)
-// Дополнительные интервалы используются только для панели; логика голосования V5.2 сохранена.
+// Дополнительные интервалы используются только для панели; логика голосования не изменена.
 int mtf30 = chartSeconds == 1800 ? localDirection : 0
 if chartSeconds < 1800
     mtf30 := request.security(syminfo.tickerid,"30",localDirection[1],lookahead=barmerge.lookahead_on)
@@ -1246,7 +1246,7 @@ if barstate.islast
                 r := f_row(r,"ПЕРИОД",useDateFilter ? "ФИКСИР." : "ГЛУБИНА",accentColor,fontSize)
                 r := f_row(r,"НАЧАЛО UTC",na(actualStart) ? "-" : str.format_time(actualStart,"dd.MM HH:mm","Etc/UTC"),baseText,fontSize)
             else if panelPage=="Отчёт"
-                r := f_row(r,"ОТЧЁТ V5.2","РАСЧЁТНЫЕ ДАННЫЕ",accentColor,headSize)
+                r := f_row(r,"ОТЧЁТ V5.3","РАСЧЁТНЫЕ ДАННЫЕ",accentColor,headSize)
                 r := f_row(r,"АКТИВ / ТФ",syminfo.ticker+" / "+timeframe.period,baseText,fontSize)
                 r := f_row(r,"АЛГОРИТМ",algorithm,baseText,fontSize)
                 r := f_row(r,"РЕЖИМ",f_modeText(selectedMode),baseText,fontSize)
