@@ -969,7 +969,7 @@ f_profit(int id) => array.get(equity,id)
 f_timeStat(int w,int l,int d) =>
     int n = w+l+d
     float rate = w+l>0 ? 100.0*w/(w+l) : na
-    str.tostring(w)+"/"+str.tostring(l)+"/"+str.tostring(d)+" | "+f_percent(rate)+" ("+str.tostring(n)+")
+    str.tostring(w)+"/"+str.tostring(l)+"/"+str.tostring(d)+" | "+f_percent(rate)+" ("+str.tostring(n)+")"
 f_bestExpiry() =>
     int best = 0
     float bestR = 0.0
