@@ -1,0 +1,63 @@
+//@version=6
+indicator("SNIPER DISTANCE V1", shorttitle="SNIPER DIST", overlay=true, max_labels_count=20)
+
+// SNIPER LAB module 14: distance to confirmed price zones.
+// Uses confirmed pivots and a prior-range baseline; no future data is referenced.
+
+pivotWindow = input.int(8, "Глубина поиска уровней", minval=2, maxval=50)
+rangeWindow = input.int(24, "Окно средней амплитуды", minval=5, maxval=200)
+nearDistance = input.float(1.0, "Близкая зона (средние диапазоны)", minval=0.1, maxval=10.0, step=0.1)
+showLevels = input.bool(true, "Показывать ближайшие уровни")
+showPanel = input.bool(true, "Показывать компактную панель")
+confirmClose = input.bool(true, "Подтверждать после закрытия свечи")
+
+pivotHigh = ta.pivothigh(high, pivotWindow, pivotWindow)
+pivotLow = ta.pivotlow(low, pivotWindow, pivotWindow)
+
+// Keep the most recent confirmed pivot that was on the relevant side of price.
+resistance = ta.valuewhen(not na(pivotHigh) and pivotHigh > close[pivotWindow], pivotHigh, 0)
+support = ta.valuewhen(not na(pivotLow) and pivotLow < close[pivotWindow], pivotLow, 0)
+
+// Baseline excludes the current candle.
+avgRange = ta.sma((high[1] - low[1]), rangeWindow)
+validBase = not na(avgRange) and avgRange > syminfo.mintick
+hasResistance = not na(resistance) and resistance > close
+hasSupport = not na(support) and support < close
+
+resDistance = hasResistance and validBase ? (resistance - close) / avgRange : na
+supDistance = hasSupport and validBase ? (close - support) / avgRange : na
+
+nearestDistance = na(resDistance) ? supDistance : na(supDistance) ? resDistance : math.min(resDistance, supDistance)
+nearestName = na(nearestDistance) ? "НЕТ ДАННЫХ" : na(resDistance) ? "ПОДДЕРЖКА" : na(supDistance) ? "СОПРОТИВЛЕНИЕ" : resDistance <= supDistance ? "СОПРОТИВЛЕНИЕ" : "ПОДДЕРЖКА"
+proximity = na(nearestDistance) ? na : 100.0 / (1.0 + nearestDistance)
+roomBalance = not na(resDistance) and not na(supDistance) ? 100.0 * (resDistance - supDistance) / math.max(resDistance + supDistance, 0.000001) : na
+
+nearResistance = hasResistance and validBase and resDistance <= nearDistance
+nearSupport = hasSupport and validBase and supDistance <= nearDistance
+confirmed = not confirmClose or barstate.isconfirmed
+
+plot(showLevels and hasResistance ? resistance : na, "Ближайшее сопротивление", color=color.new(color.red, 25), linewidth=1, style=plot.style_linebr)
+plot(showLevels and hasSupport ? support : na, "Ближайшая поддержка", color=color.new(color.lime, 25), linewidth=1, style=plot.style_linebr)
+
+plot(nearestDistance, "Расстояние до ближайшей зоны (средние диапазоны)", display=display.data_window)
+plot(proximity, "Близость к зоне (0–100)", display=display.data_window)
+plot(roomBalance, "Баланс свободного пространства (-100..+100)", display=display.data_window)
+
+var table panel = table.new(position.top_right, 2, 4, border_width=0)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "SNIPER DIST", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 1, 0, "V1", text_color=color.silver, text_size=size.tiny, bgcolor=color.new(color.black, 15))
+    table.cell(panel, 0, 1, "Ближайшая зона", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 1, nearestName, text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 2, "Расстояние", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 2, na(nearestDistance) ? "—" : str.tostring(nearestDistance, "#.##") + " ср. диапаз.", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 3, "Свободное место", text_color=color.silver, text_size=size.tiny)
+    table.cell(panel, 1, 3, na(roomBalance) ? "—" : roomBalance > 0 ? "ВВЕРХ" : roomBalance < 0 ? "ВНИЗ" : "РАВНО", text_color=color.white, text_size=size.tiny)
+
+if barstate.islast and not showPanel
+    table.clear(panel, 0, 0, 1, 3)
+
+alertcondition(confirmed and nearResistance, "SNIPER DIST: близко сопротивление", "Цена приблизилась к ближайшему подтверждённому сопротивлению.")
+alertcondition(confirmed and nearSupport, "SNIPER DIST: близко поддержка", "Цена приблизилась к ближайшей подтверждённой поддержке.")
+alertcondition(confirmed and not na(nearestDistance) and nearestDistance <= nearDistance, "SNIPER DIST: близкая зона", "Цена находится рядом с ближайшей подтверждённой ценовой зоной.")
+alertcondition(confirmed and not na(roomBalance) and math.abs(roomBalance) >= 60, "SNIPER DIST: перекос пространства", "Свободное пространство до ближайших зон заметно асимметрично.")
