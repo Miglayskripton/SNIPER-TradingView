@@ -346,7 +346,7 @@ plot(resistance, "SNIPER: ближайшее сопротивление", color=
 plot(support, "SNIPER: ближайшая поддержка", color=color.new(color.lime, 75), linewidth=1, style=plot.style_linebr)
 
 // Главная панель — короткая и не перегружает свечной график.
-var table decisionTable = table.new(position.top_left, 2, 4, border_width=0)
+var table decisionTable = table.new(position.bottom_left, 2, 4, border_width=0)
 if barstate.islast
     if showDecision
         table.cell(decisionTable, 0, 0, "SNIPER LAB", text_color=color.white, text_size=size.small, bgcolor=color.new(color.black, 0))
