@@ -47,10 +47,10 @@ def train(db):
     export(w)
     with LOCK: STATE.update(model,status='Готово: исторический тест',progress=100,score=round(predict(w,features(c,len(c)-1))*100,2))
 def export(w):
-    terms=' + '.join(f'({v:.12f})*x{k}' for k,v in enumerate(w))
+    terms=' + '.join(f'({int(round(v*100000000))}/100000000)*x{k}' for k,v in enumerate(w))
     lines=['//@version=6','indicator("SNIPER AI MOBILE | EXPORT",overlay=true)','a=math.max(ta.sma(math.abs(close-close[1]),14),0.00000001)','x0=1.0']
     for n,k in enumerate((1,3,5,10,14),1): lines.append(f'x{n}=math.max(-4,math.min(4,(close-close[{k}])/(a*math.sqrt({k}))))')
-    lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar','up=ok and p>=0.53','dn=ok and p<=0.47','if up or dn','    untilBar:=bar_index+3','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
+    lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar','up=ok and p>=0.53','dn=ok and p<=0.47','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
     (ROOT/'SNIPER_AI_EXPORT.pine').write_text('\n'.join(lines)+'\n')
 def worker():
     db=sqlite3.connect(DB);db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
