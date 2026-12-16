@@ -1263,33 +1263,67 @@ if v7Page and barstate.isconfirmed
                 v7BlockedWarm += 1
             else
                 v7BlockedGate += 1
-// Independent non-overlapping shadow streams; no changes to main admission.
-var array<float> m3Thresholds = array.from(0.526,0.527,0.528,0.529,0.53,0.531)
-var array<int> m3Dirs = array.new_int(6,0)
-var array<int> m3Times = array.new_int(6,0)
-var array<int> m3Bars = array.new_int(6,0)
-var array<float> m3Prices = array.new_float(6,0.0)
-var array<int> m3Wins = array.new_int(6,0)
-var array<int> m3Losses = array.new_int(6,0)
-var array<int> m3Draws = array.new_int(6,0)
-if v7Page and barstate.isconfirmed
-    for k=0 to 5
+// AUTO LAB: independent threshold streams, paired gate simulation.
+m3Low = input.float(50.0,"AUTO: нижний порог (%)",minval=50,maxval=75,step=0.1,group=G_RESEARCH)
+m3High = input.float(75.0,"AUTO: верхний порог (%)",minval=50,maxval=75,step=0.1,group=G_RESEARCH)
+m3Step = input.float(0.1,"AUTO: шаг (%)",minval=0.1,maxval=1,step=0.1,group=G_RESEARCH)
+m3Min = input.int(30,"AUTO: минимум сделок на участке",minval=10,maxval=500,group=G_RESEARCH)
+m3Rank = input.string("Баланс","AUTO: сортировка",options=["Баланс","Итог","Точность"],group=G_RESEARCH)
+m3Count = int(math.floor((math.max(m3High,m3Low)-m3Low)/m3Step+0.00001))+1
+var m3Dirs = array.new_int(m3Count,0)
+var m3Times = array.new_int(m3Count,0)
+var m3Bars = array.new_int(m3Count,0)
+var m3Prices = array.new_float(m3Count,0.0)
+var m3Admit = array.new_bool(m3Count,false)
+var m3Phase = array.new_int(m3Count,0)
+var m3Ring = array.new_int(m3Count*60,0)
+var m3Head = array.new_int(m3Count,0)
+var m3Seen = array.new_int(m3Count,0)
+var m3Sum = array.new_int(m3Count,0)
+var m3Wins = array.new_int(m3Count*4,0)
+var m3Losses = array.new_int(m3Count*4,0)
+var m3Draws = array.new_int(m3Count*4,0)
+var m3Streak = array.new_int(m3Count*4,0)
+var m3Worst = array.new_int(m3Count*4,0)
+m3Split = int(last_bar_index*0.7)
+if m3Freq and barstate.isconfirmed
+    for k=0 to m3Count-1
         d=array.get(m3Dirs,k)
         t=array.get(m3Times,k)
         if d!=0 and time>=t+180000
             if time==t+180000 and bar_index-array.get(m3Bars,k)==3
                 o=d*(close-array.get(m3Prices,k))
-                if o>0
-                    array.set(m3Wins,k,array.get(m3Wins,k)+1)
-                else if o<0
-                    array.set(m3Losses,k,array.get(m3Losses,k)+1)
-                else
-                    array.set(m3Draws,k,array.get(m3Draws,k)+1)
+                phase=array.get(m3Phase,k)
+                if phase==(bar_index<=m3Split ? 0 : 1)
+                    for g=0 to 1
+                        if g==0 or array.get(m3Admit,k)
+                            idx=k*4+g*2+phase
+                            if o>0
+                                array.set(m3Wins,idx,array.get(m3Wins,idx)+1)
+                                array.set(m3Streak,idx,0)
+                            else if o<0
+                                array.set(m3Losses,idx,array.get(m3Losses,idx)+1)
+                                streak=array.get(m3Streak,idx)+1
+                                array.set(m3Streak,idx,streak)
+                                array.set(m3Worst,idx,math.max(streak,array.get(m3Worst,idx)))
+                            else
+                                array.set(m3Draws,idx,array.get(m3Draws,idx)+1)
+                if o!=0
+                    head=array.get(m3Head,k)
+                    ri=k*60+head
+                    value=o>0 ? 1 : 0
+                    array.set(m3Sum,k,array.get(m3Sum,k)-array.get(m3Ring,ri)+value)
+                    array.set(m3Ring,ri,value)
+                    array.set(m3Head,k,(head+1)%60)
+                    array.set(m3Seen,k,math.min(60,array.get(m3Seen,k)+1))
             array.set(m3Dirs,k,0)
         if finalM1 and expirationBars==3 and syminfo.basecurrency=="EUR" and syminfo.currency=="USD" and bar_index>=150 and time-time[150]==9000000 and (not v7SessionOnly or (hour(time,"UTC")>=8 and hour(time,"UTC")<16)) and array.get(m3Dirs,k)==0
-            p=array.get(m3Thresholds,k)
+            p=(m3Low+k*m3Step)/100
             nd=v7Prob>=p ? 1 : v7Prob<=1-p ? -1 : 0
             if nd!=0
+                seen=array.get(m3Seen,k)
+                array.set(m3Admit,k,seen>=20 and array.get(m3Sum,k)/math.max(1,seen)>=finalBreakEven/100)
+                array.set(m3Phase,k,bar_index<=m3Split ? 0 : 1)
                 array.set(m3Dirs,k,nd)
                 array.set(m3Times,k,time)
                 array.set(m3Bars,k,bar_index)
@@ -1444,14 +1478,35 @@ if barstate.islast
         f_module_cell(panel,7,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","15 мод.",color.white)
         f_module_cell(panel,8,"СТАТУС",displayDecision!=0 ? "ПРОГНОЗ" : v7Status,"Проп. "+str.tostring(skipped),color.orange)
     if m3Freq
-        f_module_cell(panel,0,"M3 1.2","ЧАСТОТА","ДЕМО",color.white)
-        f_module_cell(panel,1,"ПОРОГ","ТОЧНОСТЬ","N / ИТОГ",color.white)
-        for k=0 to 5
-            w=array.get(m3Wins,k)
-            l=array.get(m3Losses,k)
+        f_module_cell(panel,0,"M3 1.3","AUTO LAB",str.tostring(m3Count*2)+" ком.",color.white)
+        f_module_cell(panel,1,"ПОРОГ / З","ОБУЧ / ТЕСТ","N / ИТОГ / СЕР",color.white)
+        ranksM3=array.new_float(m3Count*2,-1e10)
+        for k=0 to m3Count*2-1
+            idx=k*2
+            w=array.get(m3Wins,idx)
+            l=array.get(m3Losses,idx)
             n=w+l
-            net=w*finalPayout/100-l
-            f_module_cell(panel,2+k,str.tostring(100*array.get(m3Thresholds,k),"#.0")+"%",n>0 ? str.tostring(100.0*w/n,"#.0")+"%" : "—",str.tostring(n+array.get(m3Draws,k))+" / "+str.tostring(net,"#.0"),net>0 ? color.lime : net<0 ? color.red : color.silver)
+            if n>=m3Min
+                p=w/float(n)
+                net=w*finalPayout/100-l
+                score=m3Rank=="Итог" ? net : m3Rank=="Точность" ? p : (p+1.9208/n-1.96*math.sqrt((p*(1-p)+0.9604/n)/n))/(1+3.8416/n)
+                array.set(ranksM3,k,score)
+        for row=0 to 4
+            best=array.max(ranksM3)
+            if best>-1e9
+                k=array.indexof(ranksM3,best)
+                array.set(ranksM3,k,-1e10)
+                idx=k*2
+                tw=array.get(m3Wins,idx)
+                tl=array.get(m3Losses,idx)
+                w=array.get(m3Wins,idx+1)
+                l=array.get(m3Losses,idx+1)
+                n=w+l
+                net=w*finalPayout/100-l
+                f_module_cell(panel,2+row,str.tostring(m3Low+int(math.floor(k/2))*m3Step,"#.0")+"% "+(k%2==1 ? "+" : "-"),str.tostring(100.0*tw/(tw+tl),"#.0")+"/"+(n>0 ? str.tostring(100.0*w/n,"#.0") : "—"),str.tostring(n)+" / "+str.tostring(net,"#.0")+" / "+str.tostring(array.get(m3Worst,idx+1)),n<m3Min ? color.silver : net>0 ? color.lime : color.red)
+            else
+                f_module_cell(panel,2+row,"Мало данных","—","—",color.silver)
+        f_module_cell(panel,7,"70/30","ДЕМО","З+ / З-",color.orange)
         f_module_cell(panel,8,"БАЗА 53%",decision,v7UseGate ? "Защита ВКЛ" : "Защита ВЫКЛ",decisionColor)
     if v7Diag
         f_module_cell(panel,0,"SNIPER M3","ДИАГНОСТИКА","ДЕМО",color.white)
