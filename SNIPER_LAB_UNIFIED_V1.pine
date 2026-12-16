@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V4.8 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.8", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.8.1 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.8.1", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -1791,7 +1791,7 @@ if barstate.islast
                 table.cell(panel,2,rr+4,str.tostring(net,"#.0")+" · "+str.tostring(freq,"#.0")+"%",text_color=n<f43Min ? color.silver : net>0 ? color.lime : color.red,text_size=infoTextSize)
             else
                 table.cell(panel,0,rr+4,"Мало данных",text_color=color.silver,text_size=infoTextSize)
-    if finalResearch and not f44Page and not dnaPage and not dnaAdaptive
+    if infoPage == "FINAL 4.3"
         table.cell(panel,0,0,"FINAL 4.3",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,"ИССЛЕДОВАНИЕ",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
