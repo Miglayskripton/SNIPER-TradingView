@@ -93,7 +93,7 @@ def research(db):
     rows=db.execute('SELECT t,c FROM candles ORDER BY t').fetchall()
     ts=[r[0] for r in rows]; c=[r[1] for r in rows]; n=len(c)
     if n<300: return
-    test=int(n*.8)
+    test=int(n*.7); hold=int(n*.85)
     def vector(i):
         d=[c[j]-c[j-1] for j in range(i-59,i+1)]
         scale=max(sum(map(abs,d))/60,1e-8)
@@ -101,31 +101,39 @@ def research(db):
         for k in (1,2,3,5,8,13,21,34,45,60):
             seg=d[-k:]
             f.extend([sum(seg)/(scale*math.sqrt(k)),sum(seg)/max(sum(map(abs,seg)),1e-8),sum(map(abs,seg))/(k*scale)-1])
+        for k in (1,2,3,5,8,13,21,34,45,60):
+            seg=d[-k:]; path=[0.]
+            for v in seg: path.append(path[-1]+v)
+            f.extend([(path[-1]-min(path))/ (scale*math.sqrt(k)),(max(path)-path[-1])/(scale*math.sqrt(k)),sum(v>0 for v in seg)/k-.5])
         return [1.]+[max(-4,min(4,v)) for v in f]
     configs=[('Линейная',0,.003),('Нейро 8',8,.003),('Нейро 16',16,.003),('Нейро 8 FAST',8,.015),('Нейро 16 FAST',16,.015)]
     models=[]
     for name,h,lr in configs:
-        models.append(dict(name=name,h=h,lr=lr,w=[[.07*math.sin(1+j*31+k) for k in range(31)] for j in range(h)],o=[.07*math.cos(j+1) for j in range(h+1)] if h else [0.]*31))
+        models.append(dict(name=name,h=h,lr=lr,w=[[.07*math.sin(1+j*61+k) for k in range(61)] for j in range(h)],o=[.07*math.cos(j+1) for j in range(h+1)] if h else [0.]*61))
     def forward(m,x):
         h=[math.tanh(sum(a*b for a,b in zip(w,x))) for w in m['w']]
         return h,predict(m['o'],[1.]+h if m['h'] else x)
     def learn(m,x,y):
         h,p=forward(m,x); e=y-p; lr=m['lr']; old=m['o'][:]
         for j in range(m['h']):
-            for k in range(31):
+            for k in range(61):
                 v=m['w'][j][k];m['w'][j][k]=max(-3,min(3,v+lr*(e*old[j+1]*(1-h[j]**2)*x[k]-.001*v)))
         for k,v in enumerate([1.]+h if m['h'] else x):
             m['o'][k]=max(-3,min(3,old[k]+lr*(e*v-.001*old[k])))
-    names=[m['name'] for m in models]+['Ансамбль']
-    stats={(name,threshold):dict(w=0,l=0,d=0,last=-1,blocks=[0.]*4) for name in names for threshold in (.52,.53,.55,.58,.60)}
+    names=[m['name'] for m in models]+['Ансамбль','Адаптивный']
+    errors=[.25]*len(models)
+    thresholds=(.51,.52,.53,.54,.55,.56,.58,.60)
+    selected=None
+    final=dict(w=0,l=0,d=0,last=-1,blocks=[0.]*4)
+    stats={(name,threshold):dict(w=0,l=0,d=0,last=-1,blocks=[0.]*4) for name in names for threshold in thresholds}
     pending=[]
     for i in range(60,n):
         if pending and pending[0][0]==i:
             _,j,x,probs=pending.pop(0)
             if ts[i]-ts[j]==180:
                 d=c[i]-c[j]
-                if j>=test:
-                    block=min(3,4*(j-test)//max(1,n-test))
+                if test<=j and i<hold:
+                    block=min(3,4*(j-test)//max(1,hold-test))
                     for name,p in zip(names,probs):
                         for threshold in (.52,.53,.55,.58,.60):
                             st=stats[name,threshold]
@@ -133,17 +141,29 @@ def research(db):
                             o=d*(1 if p>.5 else -1)
                             st['w']+=o>0;st['l']+=o<0;st['d']+=o==0;st['last']=i
                             st['blocks'][block]+=.8 if o>0 else -1 if o<0 else 0
+                if j>=hold and selected is not None:
+                    name,threshold=selected
+                    p=probs[names.index(name)]
+                    if j>=final['last'] and abs(p-.5)>=threshold-.5:
+                        o=d*(1 if p>.5 else -1)
+                        final['w']+=o>0;final['l']+=o<0;final['d']+=o==0;final['last']=i
                 if d!=0:
-                    for m in models: learn(m,x,float(d>0))
+                    y=float(d>0)
+                    errors=[.99*e+.01*(p-y)**2 for e,p in zip(errors,probs)]
+                    for m in models: learn(m,x,y)
+        if i==hold:
+            eligible=[(key,st) for key,st in stats.items() if st['w']+st['l']>=50 and .8*st['w']>st['l'] and sum(v>0 for v in st['blocks'])>=3]
+            if eligible: selected=max(eligible,key=lambda item:.8*item[1]['w']-item[1]['l'])[0]
         if ts[i]-ts[i-60]==3600:
             x=vector(i);probs=[forward(m,x)[1] for m in models]
-            pending.append((i+3,i,x,probs+[sum(probs)/len(probs)]))
+            aw=[math.exp(-20*e) for e in errors]
+            pending.append((i+3,i,x,probs+[sum(probs)/len(probs),sum(p*w for p,w in zip(probs,aw))/sum(aw)]))
     report=[]
     for (name,threshold),st in stats.items():
         w,l=st['w'],st['l']
         report.append(dict(name=name,threshold=threshold,wins=w,losses=l,draws=st['d'],accuracy=round(100*w/max(1,w+l),2),net=round(.8*w-l,2),positive_blocks=sum(v>0 for v in st['blocks'])))
-    (ROOT/'research_v7.json').write_text(json.dumps(dict(report=report,models=models),ensure_ascii=False))
-    with LOCK: STATE['research']=report
+    (ROOT/'research_v8.json').write_text(json.dumps(dict(report=report,models=models),ensure_ascii=False))
+    with LOCK: STATE.update(research=report,selected=selected,holdout=final)
 def worker():
     db=sqlite3.connect(DB)
     db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
@@ -227,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V7.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Сравнение: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР',...(d.research||[]).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'',d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V8.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Сравнение: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.holdout?JSON.stringify(d.holdout):'—'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'',d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
