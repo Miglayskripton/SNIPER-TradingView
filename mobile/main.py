@@ -42,6 +42,8 @@ def download(db,live=False):
             rows=[(t,c) for t,c in rows if t<=end]
             before=db.total_changes
             if rows: ingest(db,rows)
+            db.executemany('INSERT OR REPLACE INTO ohlc VALUES (?,?,?,?,?)',[(int(v['epoch']),float(v['open']),float(v['high']),float(v['low']),float(v['close'])) for v in candles if all(k in v for k in ('open','high','low','close')) and int(v['epoch'])<=end and int(v['epoch'])+60<=time.time()])
+            db.commit()
             added=db.total_changes-before
             with LOCK: STATE.update(history_added=added,history_page=page+1,history_end=end,history_returned=len(candles))
             end=min(t for t,c in rows)-1 if rows else end-5000*60
@@ -232,18 +234,23 @@ def fast_fold(args):
             x.extend([max(-4,min(4,move/(scale*math.sqrt(k)))),move/max(path,1e-8),sum(v>0 for v in q)/k-.5])
         x.extend([max(-4,min(4,(c[i]-sum(c[i-19:i+1])/20)/(scale*4))),sum(map(abs,d[-5:]))/(5*scale)-1])
         if kind%2: x.extend([v*abs(v) for v in x[1:]])
+        if kind>=4:
+            o,h,l=rows[i][2:5]
+            span=max(h-l,1e-8) if o is not None else 1.
+            x.extend([(c[i]-o)/span,(h-c[i])/span,(c[i]-l)/span,1.] if o is not None else [0.,0.,0.,0.])
         return x
     w=[0.]*len(vec(60)); split=int(len(c)*.6); hold=int(len(c)*.8)
     thresholds=(.53,.55,.57,.60,.63,.66)
     stats={t:[0,0,0,-1] for t in thresholds}; selected=None; final=[0,0,0,-1]
     pending={}
+    regime_weights={}
     for i in range(60,len(c)):
         if i==hold:
             eligible=[t for t,v in stats.items() if v[0]+v[1]>=50 and .8*v[0]-v[1]>0]
             selected=max(eligible,key=lambda t:.8*stats[t][0]-stats[t][1]) if eligible else None
         old=pending.pop(i,None)
         if old is not None:
-            j,x,p=old
+            j,x,p,regime=old
             if ts[i]-ts[j]==180:
                 d=c[i]-c[j]
                 targets=stats.items() if split<=j and i<hold else [(selected,final)] if j>=hold and selected is not None else []
@@ -253,9 +260,15 @@ def fast_fold(args):
                         v[0]+=outcome>0;v[1]+=outcome<0;v[2]+=outcome==0;v[3]=i
                 if d:
                     e=float(d>0)-p
-                    w=[max(-3,min(3,v+rate*(e*z-.003*v))) for v,z in zip(w,x)]
+                    current=regime_weights.get(regime,w) if kind%4>=2 else w
+                    updated=[max(-3,min(3,v+rate*(e*z-.003*v))) for v,z in zip(current,x)]
+                    if kind%4>=2: regime_weights[regime]=updated
+                    else: w=updated
         if ts[i]-ts[i-60]==3600:
-            x=vec(i);pending[i+3]=(i,x,predict(w,x))
+            x=vec(i)
+            regime=int(abs(x[5])>.5) if kind%4>=2 else 0
+            current=regime_weights.get(regime,w) if kind%4>=2 else w
+            pending[i+3]=(i,x,predict(current,x),regime)
     wins,losses,draws,_=final
     return dict(pid=os.getpid(),cpu_seconds=round(time.process_time()-cpu_start,2),rate=rate,kind=kind,threshold=selected,wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2),accepted=selected is not None and wins+losses>=50 and .8*wins-losses>0)
 
@@ -270,10 +283,13 @@ def thermal_read():
     return max(values) if values else None
 
 def fast_replay(db):
-    rows=db.execute('SELECT t,c FROM candles ORDER BY t DESC LIMIT 24000').fetchall()[::-1]
+    rows=db.execute('SELECT a.t,a.c,b.o,b.h,b.l FROM candles a LEFT JOIN ohlc b ON a.t=b.t ORDER BY a.t DESC LIMIT 24000').fetchall()[::-1]
     if len(rows)<1000: return []
     workers=min(8,len(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else (os.cpu_count() or 1))
-    jobs=[(rows,k,r) for k in (0,1) for r in (.0005,.001,.002,.003,.005,.01,.015,.025)]
+    coverage=sum(r[2] is not None for r in rows)
+    kinds=(0,1,2,3,4,5,6,7) if coverage>=len(rows)*.8 else (0,1,2,3)
+    jobs=[(rows,k,r) for k in kinds for r in (.001,.003,.01,.025)]
+    with LOCK: STATE.update(ohlc_count=coverage,ohlc_total=len(rows))
     started=time.monotonic(); results=[]
     with LOCK: STATE.update(max_workers=workers,fast_done=0,fast_total=len(jobs))
     with ProcessPoolExecutor(max_workers=workers,mp_context=mp.get_context('spawn')) as pool:
@@ -289,6 +305,9 @@ def fast_replay(db):
             for f in as_completed(futures):
                 results.append(f.result())
                 with LOCK: STATE.update(fast_results=list(results),fast_done=len(results),fast_elapsed=round(time.monotonic()-started,1),fast_pids=len(set(v['pid'] for v in results)),fast_cpu=round(sum(v['cpu_seconds'] for v in results),1),temperature=thermal_read())
+    tmp=ROOT/'lab_v10.tmp'
+    tmp.write_text(json.dumps(dict(last=rows[-1][0],coverage=coverage,results=results)))
+    tmp.replace(ROOT/'lab_v10.json')
     return results
 
 def historical_compare(db,ev):
@@ -314,6 +333,7 @@ def historical_compare(db,ev):
 def worker():
     db=sqlite3.connect(DB)
     db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS ohlc(t INTEGER PRIMARY KEY,o REAL,h REAL,l REAL,c REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS live_predictions(t INTEGER PRIMARY KEY,price REAL,score REAL,direction INTEGER,outcome INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS generations(t INTEGER PRIMARY KEY,model TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS evolution(id INTEGER PRIMARY KEY, data TEXT)')
@@ -423,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V9.5 MAX TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'MAX TURBO: до '+(d.max_workers||8)+' процессов / цель 2048 МБ','Тест: '+(d.fast_done||0)+' / '+(d.fast_total||16),'Время: '+(d.fast_elapsed||0)+' с; CPU: '+(d.fast_cpu||0)+' с','Процессы с результатом: '+(d.fast_pids||0),'Температура: '+(d.temperature??'нет доступа'),d.fast_warning||'','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V10.0 MAX TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'MAX TURBO: до '+(d.max_workers||8)+' процессов / цель 2048 МБ','OHLC: '+(d.ohlc_count||0)+' / '+(d.ohlc_total||0),'Тест: '+(d.fast_done||0)+' / '+(d.fast_total||16),'Время: '+(d.fast_elapsed||0)+' с; CPU: '+(d.fast_cpu||0)+' с','Процессы с результатом: '+(d.fast_pids||0),'Температура: '+(d.temperature??'нет доступа'),d.fast_warning||'','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
