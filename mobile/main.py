@@ -1,4 +1,4 @@
-import csv, json, math, os, sqlite3, urllib.request, datetime, threading, time
+import csv, json, math, os, sqlite3, urllib.request, datetime, threading, time, base64, urllib.error
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import multiprocessing as mp
 TURBO_WORKERS=8
@@ -302,7 +302,9 @@ def fast_replay(db):
     workers=min(8,len(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else (os.cpu_count() or 1))
     coverage=sum(r[2] is not None for r in rows)
     kinds=(0,1,2,3,4,5,6,7) if coverage>=len(rows)*.8 else (0,1,2,3)
-    jobs=[(rows,k,r) for k in kinds for r in (.001,.003,.01,.025)]
+    cycle=int(STATE.get('auto_cycle',1))
+    rates=((.001,.003,.01,.025),(.0005,.002,.005,.015),(.0008,.004,.008,.02))[(cycle-1)%3]
+    jobs=[(rows,k,r) for k in kinds for r in rates]
     with LOCK: STATE.update(ohlc_count=coverage,ohlc_total=len(rows))
     started=time.monotonic(); results=[]
     with LOCK: STATE.update(max_workers=workers,fast_done=0,fast_total=len(jobs))
@@ -325,6 +327,62 @@ def fast_replay(db):
     tmp.write_text(json.dumps(dict(last=rows[-1][0],coverage=coverage,results=results)))
     tmp.replace(ROOT/'lab_v10.json')
     return results
+
+def publish_report(report):
+    token=os.environ.get('SNIPER_GITHUB_TOKEN','').strip()
+    if not token:
+        with LOCK: STATE['sync_status']='Локально: токен не настроен'
+        return
+    root='https://api.github.com/repos/Miglayskripton/SNIPER-TradingView'
+    def api(path,method='GET',data=None):
+        req=urllib.request.Request(root+path,data=json.dumps(data).encode() if data is not None else None,method=method,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'SNIPER-Mobile'})
+        with urllib.request.urlopen(req,timeout=20) as res: return json.load(res)
+    try:
+        try: api('/git/ref/heads/ai-evolution')
+        except urllib.error.HTTPError as e:
+            if e.code!=404: raise
+            ref=api('/git/ref/heads/feature/sniper-lab-unified-prototype')
+            api('/git/refs','POST',dict(ref='refs/heads/ai-evolution',sha=ref['object']['sha']))
+        path='/contents/mobile/ai_reports/PROGRESS.json'
+        data=dict(message='SNIPER autonomous experiment report',branch='ai-evolution',content=base64.b64encode(json.dumps(report,ensure_ascii=False,indent=2).encode()).decode())
+        try: data['sha']=api(path+'?ref=ai-evolution')['sha']
+        except urllib.error.HTTPError as e:
+            if e.code!=404: raise
+        api(path,'PUT',data)
+        with LOCK: STATE['sync_status']='Отчёт отправлен в ai-evolution'
+    except Exception as e:
+        with LOCK: STATE['sync_status']='Ошибка GitHub: '+str(e)
+
+def autonomous_worker():
+    db=sqlite3.connect(DB,timeout=30)
+    memory=ROOT/'evolution_reports.jsonl'
+    cycle=0; last=0
+    if memory.exists():
+        try:
+            with memory.open() as f:
+                for line in f:
+                    try:
+                        item=json.loads(line);cycle=max(cycle,item['cycle']);last=max(last,item['last'])
+                    except (ValueError,KeyError): pass
+        except OSError: pass
+    while True:
+        try:
+            count,latest=db.execute('SELECT count(*),max(t) FROM candles').fetchone()
+            if count<1000 or not latest or (last and latest-last<900):
+                time.sleep(30);continue
+            cycle+=1
+            with LOCK: STATE.update(auto_cycle=cycle,fast_running=True,fast_warning='',fast_error='',fast_results=[])
+            results=fast_replay(db)
+            with LOCK: complete=STATE.get('fast_done',0)==STATE.get('fast_total',-1) and bool(results)
+            report=dict(cycle=cycle,last=latest,complete=complete,results=results,accepted=sum(bool(v.get('accepted')) for v in results),created=int(time.time()))
+            with memory.open('a') as f: f.write(json.dumps(report)+'\n')
+            with LOCK: STATE.update(fast_running=False,fast_results=results,auto_accepted=report['accepted'])
+            if complete: last=latest
+            publish_report(report)
+            time.sleep(60 if complete else 180)
+        except Exception as e:
+            with LOCK: STATE.update(fast_running=False,fast_error=str(e))
+            time.sleep(60)
 
 def historical_compare(db,ev):
     # Frozen candidate and base, chronological holdout; no live counters changed.
@@ -382,12 +440,6 @@ def worker():
             with LOCK: STATE.update(candidate_history=candidate['learned'],candidate_test=candidate['net'])
         except Exception as e:
             with LOCK: STATE['candidate_error_text']=str(e)
-    try:
-        with LOCK: STATE.update(status='MAX TURBO: параллельный тест',fast_running=True)
-        results=fast_replay(db)
-        with LOCK: STATE.update(fast_results=results,fast_running=False)
-    except Exception as e:
-        with LOCK: STATE.update(fast_error=str(e),fast_running=False)
     if ev is not None:
         try:
             comparison=historical_compare(db,ev)
@@ -459,9 +511,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V10.2 MAX TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'MAX TURBO: до '+(d.max_workers||8)+' процессов / цель 2048 МБ','OHLC: '+(d.ohlc_count||0)+' / '+(d.ohlc_total||0),'Тест: '+(d.fast_done||0)+' / '+(d.fast_total||16),'Время: '+(d.fast_elapsed||0)+' с; CPU: '+(d.fast_cpu||0)+' с','Процессы с результатом: '+(d.fast_pids||0),'ДАТЧИКИ ТЕМПЕРАТУРЫ:',...(d.thermal_sensors||[]).map(v=>({battery:'АКБ',cpu:'CPU',gpu:'GPU',other:'Не определён'}[v.kind])+' '+v.name+' ('+v.zone+'): '+v.celsius+' °C'),...(d.thermal_sensors?.length?[]:['Нет доступа к датчикам']),d.fast_warning||'','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V11.0 AUTO EVOLUTION</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'MAX TURBO: до '+(d.max_workers||8)+' процессов / цель 2048 МБ','OHLC: '+(d.ohlc_count||0)+' / '+(d.ohlc_total||0),'Тест: '+(d.fast_done||0)+' / '+(d.fast_total||16),'Время: '+(d.fast_elapsed||0)+' с; CPU: '+(d.fast_cpu||0)+' с','Процессы с результатом: '+(d.fast_pids||0),'ДАТЧИКИ ТЕМПЕРАТУРЫ:',...(d.thermal_sensors||[]).map(v=>({battery:'АКБ',cpu:'CPU',gpu:'GPU',other:'Не определён'}[v.kind])+' '+v.name+' ('+v.zone+'): '+v.celsius+' °C'),...(d.thermal_sensors?.length?[]:['Нет доступа к датчикам']),d.fast_warning||'','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Автоцикл: '+(d.auto_cycle||0),'Прошли контроль: '+(d.auto_accepted||0),'GitHub: '+(d.sync_status||'Ожидание'),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
+    threading.Thread(target=autonomous_worker,daemon=True).start()
     print('http://127.0.0.1:8765',flush=True)
     ThreadingHTTPServer(('127.0.0.1',8765),Handler).serve_forever()
