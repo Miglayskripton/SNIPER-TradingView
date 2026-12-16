@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика"], group=G_INFO)
+infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -338,6 +338,24 @@ enoughEvidence = activeVotes >= minimumVotes
 buySignal = enoughEvidence and consensusScore >= decisionThreshold and agreement >= minimumAgreement
 sellSignal = enoughEvidence and consensusScore <= -decisionThreshold and agreement >= minimumAgreement
 rawDecision = buySignal ? 1 : sellSignal ? -1 : 0
+// Независимые прогнозы каждого направленного модуля на закрытии свечи.
+var array<int> moduleWins = array.new_int(11, 0)
+var array<int> moduleLosses = array.new_int(11, 0)
+var array<int> moduleDraws = array.new_int(11, 0)
+var array<string> moduleNames = array.from("MOMENTUM", "PRESSURE", "REVERSAL", "EXHAUSTION", "STRUCTURE", "LIQUIDITY", "DISPLACEMENT", "EFFICIENCY", "REGIME", "MTF ALIGN", "DISTANCE")
+pastVotes = array.from(vMomentum[expirationBars], vPressure[expirationBars], vReversal[expirationBars], vExhaustion[expirationBars], vStructure[expirationBars], vLiquidity[expirationBars], vDisplacement[expirationBars], vEfficiency[expirationBars], vRegime[expirationBars], vMtf[expirationBars], vDistance[expirationBars])
+if barstate.isconfirmed and bar_index >= expirationBars and time_close - time_close[expirationBars] == int(timeframe.in_seconds() * 1000) * expirationBars
+    for j = 0 to 10
+        vote = array.get(pastVotes, j)
+        if not na(vote) and vote != 0
+            result = vote * (close - close[expirationBars])
+            if result > 0
+                array.set(moduleWins, j, array.get(moduleWins, j) + 1)
+            else if result < 0
+                array.set(moduleLosses, j, array.get(moduleLosses, j) + 1)
+            else
+                array.set(moduleDraws, j, array.get(moduleDraws, j) + 1)
+
 var int pendingDecision = 0
 var int pendingCount = 0
 var int stableDecision = 0
@@ -350,6 +368,10 @@ var int stableBearVotes = 0
 var int stableActiveVotes = 0
 var float entryPrice = na
 var int entryBar = na
+var int buyWins = 0
+var int buyLosses = 0
+var int sellWins = 0
+var int sellLosses = 0
 var int wins = 0
 var int losses = 0
 var int draws = 0
@@ -367,11 +389,19 @@ if barstate.isconfirmed
             outcome = stableDecision * (close - entryPrice)
             if outcome > 0
                 wins += 1
+                if stableDecision == 1
+                    buyWins += 1
+                else
+                    sellWins += 1
                 winStreak += 1
                 lossStreak := 0
                 bestWinStreak := math.max(bestWinStreak, winStreak)
             else if outcome < 0
                 losses += 1
+                if stableDecision == 1
+                    buyLosses += 1
+                else
+                    sellLosses += 1
                 lossStreak += 1
                 winStreak := 0
                 worstLossStreak := math.max(worstLossStreak, lossStreak)
@@ -456,7 +486,29 @@ if barstate.islast
         f_module_cell(panel, 6, "Поражения", str.tostring(losses), "Серия: " + str.tostring(worstLossStreak), color.red)
         f_module_cell(panel, 7, "Ничьи", str.tostring(draws), "Пропуск: " + str.tostring(skipped), color.silver)
         f_module_cell(panel, 8, "Доля побед", winRate, str.tostring(expirationBars) + " св.", color.white)
-    if showInfo and infoPage != "Статистика"
+    efficiencyPage = infoPage == "Эффективность 1" or infoPage == "Эффективность 2" or infoPage == "Эффективность 3"
+    if showInfo and efficiencyPage
+        table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 1, 3, "ПРОГНОЗЫ", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 2, 3, "ВЕРНЫХ", text_color=color.white, text_size=infoTextSize)
+        first = infoPage == "Эффективность 1" ? 0 : infoPage == "Эффективность 2" ? 5 : 10
+        for j = first to math.min(first + 4, 10)
+            w = array.get(moduleWins, j)
+            l = array.get(moduleLosses, j)
+            d = array.get(moduleDraws, j)
+            rate = w + l > 0 ? 100.0 * w / (w + l) : na
+            rr = 4 + j - first
+            table.cell(panel, 0, rr, array.get(moduleNames, j), text_color=color.white, text_size=infoTextSize)
+            table.cell(panel, 1, rr, str.tostring(w + l + d), text_color=color.white, text_size=infoTextSize)
+            table.cell(panel, 2, rr, na(rate) ? "—" : str.tostring(rate, "#.0") + "%", text_color=na(rate) ? color.silver : rate >= 50 ? color.lime : color.red, text_size=infoTextSize)
+        if first == 10
+            table.cell(panel, 0, 5, "ПОКУПКА", text_color=color.lime, text_size=infoTextSize)
+            table.cell(panel, 1, 5, str.tostring(buyWins + buyLosses), text_color=color.white, text_size=infoTextSize)
+            table.cell(panel, 2, 5, buyWins + buyLosses > 0 ? str.tostring(100.0 * buyWins / (buyWins + buyLosses), "#.0") + "%" : "—", text_color=color.white, text_size=infoTextSize)
+            table.cell(panel, 0, 6, "ПРОДАЖА", text_color=color.red, text_size=infoTextSize)
+            table.cell(panel, 1, 6, str.tostring(sellWins + sellLosses), text_color=color.white, text_size=infoTextSize)
+            table.cell(panel, 2, 6, sellWins + sellLosses > 0 ? str.tostring(100.0 * sellWins / (sellWins + sellLosses), "#.0") + "%" : "—", text_color=color.white, text_size=infoTextSize)
+    if showInfo and infoPage != "Статистика" and not efficiencyPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
