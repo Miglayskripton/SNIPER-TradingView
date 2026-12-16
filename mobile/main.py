@@ -273,14 +273,27 @@ def fast_fold(args):
     return dict(pid=os.getpid(),cpu_seconds=round(time.process_time()-cpu_start,2),rate=rate,kind=kind,threshold=selected,wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2),accepted=selected is not None and wins+losses>=50 and .8*wins-losses>0)
 
 def thermal_read():
-    values=[]
+    sensors=[]
     for p in Path('/sys/class/thermal').glob('thermal_zone*/temp'):
         try:
-            v=float(p.read_text().strip())
-            if v>1000: v/=1000
-            if 0<v<120: values.append(v)
+            name=(p.parent/'type').read_text().strip()
+            raw=float(p.read_text().strip())
+            v=raw/1000 if abs(raw)>=1000 else raw
+            if not 0<v<120: continue
+            n=name.lower()
+            kind='battery' if 'batt' in n else 'gpu' if 'gpu' in n else 'cpu' if 'cpu' in n else 'other'
+            sensors.append(dict(name=name,zone=p.parent.name,celsius=round(v,1),kind=kind))
         except (OSError,ValueError): pass
-    return max(values) if values else None
+    for p in Path('/sys/class/power_supply').glob('*/temp'):
+        try:
+            if (p.parent/'type').read_text().strip().lower()!='battery': continue
+            v=float(p.read_text().strip())/10
+            if 0<v<100: sensors.append(dict(name=p.parent.name,zone='power_supply',celsius=round(v,1),kind='battery'))
+        except (OSError,ValueError): pass
+    limits={'battery':45,'cpu':80,'gpu':80,'other':80}
+    hot=[v for v in sensors if v['celsius']>=limits[v['kind']]]
+    with LOCK: STATE.update(thermal_sensors=sensors,thermal_hot=hot)
+    return max((v['celsius'] for v in sensors),default=None)
 
 def fast_replay(db):
     rows=db.execute('SELECT a.t,a.c,b.o,b.h,b.l FROM candles a LEFT JOIN ohlc b ON a.t=b.t ORDER BY a.t DESC LIMIT 24000').fetchall()[::-1]
@@ -295,8 +308,9 @@ def fast_replay(db):
     with ProcessPoolExecutor(max_workers=workers,mp_context=mp.get_context('spawn')) as pool:
         for offset in range(0,len(jobs),workers):
             temp=thermal_read()
-            if temp is not None and temp>=80:
-                with LOCK: STATE.update(fast_warning='Тест остановлен: температура >=80 C',temperature=temp)
+            with LOCK: hot=list(STATE.get('thermal_hot',[]))
+            if hot:
+                with LOCK: STATE.update(fast_warning='Пауза: '+', '.join(v['name']+' '+str(v['celsius'])+' C' for v in hot),temperature=temp)
                 break
             if time.monotonic()-started>180:
                 with LOCK: STATE.update(fast_warning='Лимит времени: новые задачи не запускаются')
@@ -304,7 +318,8 @@ def fast_replay(db):
             futures=[pool.submit(fast_fold,j) for j in jobs[offset:offset+workers]]
             for f in as_completed(futures):
                 results.append(f.result())
-                with LOCK: STATE.update(fast_results=list(results),fast_done=len(results),fast_elapsed=round(time.monotonic()-started,1),fast_pids=len(set(v['pid'] for v in results)),fast_cpu=round(sum(v['cpu_seconds'] for v in results),1),temperature=thermal_read())
+                temp_now=thermal_read()
+                with LOCK: STATE.update(fast_results=list(results),fast_done=len(results),fast_elapsed=round(time.monotonic()-started,1),fast_pids=len(set(v['pid'] for v in results)),fast_cpu=round(sum(v['cpu_seconds'] for v in results),1),temperature=temp_now)
     tmp=ROOT/'lab_v10.tmp'
     tmp.write_text(json.dumps(dict(last=rows[-1][0],coverage=coverage,results=results)))
     tmp.replace(ROOT/'lab_v10.json')
@@ -443,7 +458,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V10.0 MAX TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'MAX TURBO: до '+(d.max_workers||8)+' процессов / цель 2048 МБ','OHLC: '+(d.ohlc_count||0)+' / '+(d.ohlc_total||0),'Тест: '+(d.fast_done||0)+' / '+(d.fast_total||16),'Время: '+(d.fast_elapsed||0)+' с; CPU: '+(d.fast_cpu||0)+' с','Процессы с результатом: '+(d.fast_pids||0),'Температура: '+(d.temperature??'нет доступа'),d.fast_warning||'','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V10.1 MAX TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'MAX TURBO: до '+(d.max_workers||8)+' процессов / цель 2048 МБ','OHLC: '+(d.ohlc_count||0)+' / '+(d.ohlc_total||0),'Тест: '+(d.fast_done||0)+' / '+(d.fast_total||16),'Время: '+(d.fast_elapsed||0)+' с; CPU: '+(d.fast_cpu||0)+' с','Процессы с результатом: '+(d.fast_pids||0),'ДАТЧИКИ ТЕМПЕРАТУРЫ:',...(d.thermal_sensors||[]).map(v=>({battery:'АКБ',cpu:'CPU',gpu:'GPU',other:'Не определён'}[v.kind])+' '+v.name+' ('+v.zone+'): '+v.celsius+' °C'),...(d.thermal_sensors?.length?[]:['Нет доступа к датчикам']),d.fast_warning||'','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
