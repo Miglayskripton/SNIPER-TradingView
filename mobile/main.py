@@ -1,4 +1,10 @@
 import csv, json, math, os, sqlite3, urllib.request, datetime, threading, time
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing as mp
+TURBO_WORKERS=8
+TURBO_RAM=2*1024**3
+for _key in ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS'):
+    os.environ[_key]='1'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
@@ -95,23 +101,27 @@ def export(w,threshold):
     for n,k in enumerate((1,3,5,10,14),1): lines.append(f'x{n}=math.max(-4,math.min(4,(close-close[{k}])/(a*math.sqrt({k}))))')
     lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar',f'up=ok and p>={int(round(threshold*100))}/100',f'dn=ok and p<={int(round((1-threshold)*100))}/100','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
     (ROOT/'SNIPER_AI_EXPORT.pine').write_text('\n'.join(lines)+'\n')
+def turbo_vector(c,i):
+    d=[c[j]-c[j-1] for j in range(i-59,i+1)]
+    scale=max(sum(map(abs,d))/60,1e-8)
+    f=[]
+    for k in (1,2,3,5,8,13,21,34,45,60):
+        seg=d[-k:]
+        f.extend([sum(seg)/(scale*math.sqrt(k)),sum(seg)/max(sum(map(abs,seg)),1e-8),sum(map(abs,seg))/(k*scale)-1])
+    for k in (1,2,3,5,8,13,21,34,45,60):
+        seg=d[-k:]; path=[0.]
+        for v in seg: path.append(path[-1]+v)
+        f.extend([(path[-1]-min(path))/ (scale*math.sqrt(k)),(max(path)-path[-1])/(scale*math.sqrt(k)),sum(v>0 for v in seg)/k-.5])
+    return [1.]+[max(-4,min(4,v)) for v in f]
+def turbo_chunk(args):
+    c,lo,hi=args
+    return [turbo_vector(c,i) for i in range(lo,hi)]
+
 def research(db):
     rows=db.execute('SELECT t,c FROM candles ORDER BY t').fetchall()
     ts=[r[0] for r in rows]; c=[r[1] for r in rows]; n=len(c)
     if n<300: return
     test=int(n*.7); hold=int(n*.85)
-    def vector(i):
-        d=[c[j]-c[j-1] for j in range(i-59,i+1)]
-        scale=max(sum(map(abs,d))/60,1e-8)
-        f=[]
-        for k in (1,2,3,5,8,13,21,34,45,60):
-            seg=d[-k:]
-            f.extend([sum(seg)/(scale*math.sqrt(k)),sum(seg)/max(sum(map(abs,seg)),1e-8),sum(map(abs,seg))/(k*scale)-1])
-        for k in (1,2,3,5,8,13,21,34,45,60):
-            seg=d[-k:]; path=[0.]
-            for v in seg: path.append(path[-1]+v)
-            f.extend([(path[-1]-min(path))/ (scale*math.sqrt(k)),(max(path)-path[-1])/(scale*math.sqrt(k)),sum(v>0 for v in seg)/k-.5])
-        return [1.]+[max(-4,min(4,v)) for v in f]
     configs=[('Линейная',0,.003),('Нейро 8',8,.003),('Нейро 16',16,.003),('Нейро 8 FAST',8,.015),('Нейро 16 FAST',16,.015)]
     models=[]
     for name,h,lr in configs:
@@ -152,8 +162,20 @@ def research(db):
     stats={(name,threshold):dict(w=0,l=0,d=0,last=-1,blocks=[0.]*4) for name in names for threshold in thresholds}
     pending=[]
     started=time.monotonic()
+    # Bounded batches: eight independent feature workers; chronological SGD stays serial.
+    pool=ProcessPoolExecutor(max_workers=TURBO_WORKERS,mp_context=mp.get_context('spawn'))
+    cache=[]
+    cache_start=60
+    batch=4096
+    with LOCK: STATE.update(turbo_workers=TURBO_WORKERS,turbo_ram_mb=TURBO_RAM//1024**2)
     with LOCK: STATE.update(status='Историческое исследование',progress=0,research_total=n,research_done=0,candles=n)
     for i in range(60,n):
+        if i==60 or i>=cache_start+len(cache):
+            cache_start=i
+            stop=min(n,i+batch)
+            step=max(1,(stop-i+TURBO_WORKERS-1)//TURBO_WORKERS)
+            jobs=[(c[max(0,j-60):min(stop,j+step)],min(60,j),min(60,j)+min(step,stop-j)) for j in range(i,stop,step)]
+            cache=[x for part in pool.map(turbo_chunk,jobs) for x in part]
         if i%250==0:
             elapsed=time.monotonic()-started
             with LOCK: STATE.update(progress=int(100*i/n),research_done=i,research_speed=round(i/max(elapsed,.001)),research_eta=round(elapsed*(n-i)/i))
@@ -184,9 +206,10 @@ def research(db):
             eligible=[(key,st) for key,st in stats.items() if st['w']+st['l']>=50 and .8*st['w']>st['l'] and sum(v>0 for v in st['blocks'])>=3]
             if eligible: selected=max(eligible,key=lambda item:.8*item[1]['w']-item[1]['l'])[0]
         if ts[i]-ts[i-60]==3600:
-            x=vector(i);x=np.asarray(x) if np is not None else x;probs=[forward(m,x)[1] for m in models]
+            x=cache[i-cache_start];x=np.asarray(x) if np is not None else x;probs=[forward(m,x)[1] for m in models]
             aw=[math.exp(-20*e) for e in errors]
             pending.append((i+3,i,x,probs+[sum(probs)/len(probs),sum(p*w for p,w in zip(probs,aw))/sum(aw)]))
+    pool.shutdown(wait=True)
     report=[]
     for (name,threshold),st in stats.items():
         w,l=st['w'],st['l']
@@ -322,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V9.1 TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Историческая проверка (не онлайн): '+(d.historical_comparison?JSON.stringify(d.historical_comparison):'—'),d.comparison_error||'','Сравнение онлайн: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V9.2 TURBO</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'TURBO: 8 процессов признаков / бюджет 2048 МБ','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Историческая проверка (не онлайн): '+(d.historical_comparison?JSON.stringify(d.historical_comparison):'—'),d.comparison_error||'','Сравнение онлайн: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
