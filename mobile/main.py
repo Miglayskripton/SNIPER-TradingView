@@ -89,6 +89,48 @@ def export(w,threshold):
     for n,k in enumerate((1,3,5,10,14),1): lines.append(f'x{n}=math.max(-4,math.min(4,(close-close[{k}])/(a*math.sqrt({k}))))')
     lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar',f'up=ok and p>={int(round(threshold*100))}/100',f'dn=ok and p<={int(round((1-threshold)*100))}/100','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
     (ROOT/'SNIPER_AI_EXPORT.pine').write_text('\n'.join(lines)+'\n')
+def research(db):
+    rows=db.execute('SELECT t,c FROM candles ORDER BY t').fetchall()
+    ts=[r[0] for r in rows]; c=[r[1] for r in rows]; n=len(c)
+    if n<200: return
+    split=int(n*.6); test=int(n*.8)
+    linear=[0.0]*6
+    hidden=[[.1*math.sin(1+j*6+k) for k in range(6)] for j in range(8)]
+    out=[.1*math.cos(j+1) for j in range(9)]
+    def forward(x):
+        h=[math.tanh(sum(a*b for a,b in zip(w,x))) for w in hidden]
+        return h,predict(out,[1.0]+h)
+    def learn(x,y):
+        p=predict(linear,x)
+        for k in range(6): linear[k]=max(-3,min(3,linear[k]+.01*(y-p)*x[k]))
+        h,q=forward(x); old=out[:]
+        for j in range(8):
+            for k in range(6):
+                hidden[j][k]=max(-3,min(3,hidden[j][k]+.015*(y-q)*old[j+1]*(1-h[j]**2)*x[k]))
+            out[j+1]=max(-3,min(3,out[j+1]+.015*(y-q)*h[j]))
+        out[0]=max(-3,min(3,out[0]+.015*(y-q)))
+    pending=[]; stats={name:dict(w=0,l=0,d=0,brier=0.,n=0,last=-1) for name in ('Линейная','Нейросеть','Ансамбль')}
+    for i in range(14,n):
+        if pending and pending[0][0]==i:
+            _,j,x,probs=pending.pop(0)
+            if ts[i]-ts[j]==180:
+                d=c[i]-c[j]
+                if j>=test:
+                    for (name,st),p in zip(stats.items(),probs):
+                        if d!=0: st['brier']+=(p-float(d>0))**2;st['n']+=1
+                        if j>=st['last'] and abs(p-.5)>=.03:
+                            o=d*(1 if p>.5 else -1)
+                            st['w']+=o>0;st['l']+=o<0;st['d']+=o==0;st['last']=i
+                if d!=0: learn(x,float(d>0))
+        if ts[i]-ts[i-14]==840:
+            x=features(c,i);p=predict(linear,x);q=forward(x)[1]
+            pending.append((i+3,i,x,[p,q,(p+q)/2]))
+    report=[]
+    for name,st in stats.items():
+        w,l=st['w'],st['l']
+        report.append(dict(name=name,wins=w,losses=l,draws=st['d'],accuracy=round(100*w/max(1,w+l),2),net=round(.8*w-l,2),brier=round(st['brier']/max(1,st['n']),4)))
+    (ROOT/'research_v6.json').write_text(json.dumps(dict(report=report,linear=linear,hidden=hidden,out=out),ensure_ascii=False))
+    with LOCK: STATE['research']=report
 def worker():
     db=sqlite3.connect(DB)
     db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
@@ -101,6 +143,9 @@ def worker():
     ev=json.loads(saved[0]) if saved else None
     def save():
         db.execute('INSERT OR REPLACE INTO evolution VALUES (1,?)',(json.dumps(ev),));db.commit()
+    try: research(db)
+    except Exception as e:
+        with LOCK: STATE['research_error']=str(e)
     while True:
         try:
             if ev is None:
@@ -165,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V5.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Сравнение: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V6.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Сравнение: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР',...(d.research||[]).map(m=>m.name+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.research_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
