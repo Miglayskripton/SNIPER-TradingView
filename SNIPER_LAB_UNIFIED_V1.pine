@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость"], group=G_INFO)
+infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -462,6 +462,42 @@ if robustPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stable
                             else
                                 array.set(robustL, idx, array.get(robustL, idx) + 1)
 
+// V3.6: пары. При расхождении направление задаёт первый модуль;
+// обратный прогноз соответствует направлению второго.
+pairPage = infoPage == "Пары"
+var array<int> pairW = array.new_int(22000, 0)
+var array<int> pairL = array.new_int(22000, 0)
+var array<int> pairCoverage = array.new_int(10, 0)
+var array<int> pairA = array.new_int()
+var array<int> pairB = array.new_int()
+if barstate.isfirst
+    for a = 0 to 9
+        for b = a + 1 to 10
+            array.push(pairA, a)
+            array.push(pairB, b)
+if pairPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableBlock * 10
+    block = int(math.floor(robustAge / stableBlock))
+    array.set(pairCoverage, block, array.get(pairCoverage, block) + 1)
+    for h = 1 to 5
+        if (stableHorizon == 0 or h == stableHorizon) and bar_index >= h and robustAge % stableBlock + h < stableBlock and time_close - time_close[h] == int(timeframe.in_seconds() * 1000) * h
+            votes = array.from(vMomentum[h], vPressure[h], vReversal[h], vExhaustion[h], vStructure[h], vLiquidity[h], vDisplacement[h], vEfficiency[h], vRegime[h], vMtf[h], vDistance[h])
+            market = regTrend[h] ? 1 : regRange[h] ? 2 : 3
+            for p = 0 to 54
+                va = array.get(votes, array.get(pairA, p))
+                vb = array.get(votes, array.get(pairB, p))
+                if va != 0 and vb != 0
+                    outcome = va * (close - close[h])
+                    if outcome != 0
+                        mode = va == vb ? 0 : 1
+                        base = block * 2200 + p * 40 + (h - 1) * 8 + mode * 4
+                        for g = 0 to 3
+                            if g == 0 or g == market
+                                idx = base + g
+                                if outcome > 0
+                                    array.set(pairW, idx, array.get(pairW, idx) + 1)
+                                else
+                                    array.set(pairL, idx, array.get(pairL, idx) + 1)
+
 var int pendingDecision = 0
 var int pendingCount = 0
 var int stableDecision = 0
@@ -732,7 +768,72 @@ if barstate.islast
                 table.cell(panel, 2, rank + 4, str.tostring(totalN) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
             else
                 table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
-    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage
+    if showInfo and pairPage
+        table.cell(panel, 0, 3, "ПАРЫ " + str.tostring(array.sum(pairCoverage)) + "/" + str.tostring(stableBlock * 10), text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 1, 3, "СР/МИН/МАКС", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 2, 3, "N · УСПЕХ", text_color=color.white, text_size=infoTextSize)
+        pairScores = array.new_float(4400, -1.0)
+        for k = 0 to 4399
+            idx = int(math.floor(k / 2))
+            h = int(math.floor((idx % 40) / 8)) + 1
+            if stableHorizon == 0 or h == stableHorizon
+                float lowScore = 1.0
+                int totalTrain = 0
+                bool eligible = true
+                for b = 5 to 9
+                    w = array.get(pairW, b * 2200 + idx)
+                    l = array.get(pairL, b * 2200 + idx)
+                    n = w + l
+                    totalTrain += n
+                    if n < labMinTest or array.get(pairCoverage, b) != stableBlock
+                        eligible := false
+                    else
+                        p = (k % 2 == 0 ? w : l) / float(n)
+                        z = 1.96
+                        bound = (p + z*z/(2*n) - z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                        lowScore := math.min(lowScore, bound)
+                if eligible and totalTrain >= labMinTrain
+                    array.set(pairScores, k, lowScore)
+        for rank = 0 to 4
+            bestScore = array.max(pairScores)
+            if bestScore >= 0
+                best = array.indexof(pairScores, bestScore)
+                idx = int(math.floor(best / 2))
+                p = int(math.floor(idx / 40))
+                h = int(math.floor((idx % 40) / 8)) + 1
+                mode = int(math.floor((idx % 8) / 4))
+                g = idx % 4
+                reverse = best % 2 == 1
+                for j = 0 to 15
+                    array.set(pairScores, (p * 40 + (h - 1) * 8) * 2 + j, -1.0)
+                float sumRate = 0.0
+                float minRate = 100.0
+                float maxRate = 0.0
+                int totalN = 0
+                int valid = 0
+                int passed = 0
+                for b = 0 to 4
+                    w = array.get(pairW, b * 2200 + idx)
+                    l = array.get(pairL, b * 2200 + idx)
+                    n = w + l
+                    totalN += n
+                    if n >= labMinTest and array.get(pairCoverage, b) >= stableBlock - (b == 0 ? 1 : 0)
+                        rate = 100.0 * (reverse ? l : w) / n
+                        valid += 1
+                        sumRate += rate
+                        minRate := math.min(minRate, rate)
+                        maxRate := math.max(maxRate, rate)
+                        passed += rate > 50 ? 1 : 0
+                aName = array.get(moduleNames, array.get(pairA, p))
+                bName = array.get(moduleNames, array.get(pairB, p))
+                regimeLabel = g == 0 ? "Все" : g == 1 ? "Тр" : g == 2 ? "Бок" : "Пр"
+                pairLabel = str.substring(aName, 0, 3) + (mode == 0 ? "+" : "/") + str.substring(bName, 0, 3) + " " + str.tostring(h) + (reverse ? " О " : " П ") + regimeLabel
+                table.cell(panel, 0, rank + 4, pairLabel, text_color=color.white, text_size=infoTextSize)
+                table.cell(panel, 1, rank + 4, valid == 5 ? str.tostring(sumRate / 5, "#.0") + "/" + str.tostring(minRate, "#.0") + "/" + str.tostring(maxRate, "#.0") : "Мало " + str.tostring(valid) + "/5", text_color=valid == 5 and minRate > 50 ? color.lime : color.silver, text_size=infoTextSize)
+                table.cell(panel, 2, rank + 4, str.tostring(totalN) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
+            else
+                table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
+    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
