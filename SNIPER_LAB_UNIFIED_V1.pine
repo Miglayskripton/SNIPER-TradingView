@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V4.1 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.1", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.2 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.2", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("Микроструктура", "Страница меню", options=["Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("FINAL TEST", "Страница меню", options=["FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -703,6 +703,102 @@ if microPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableB
                     else
                         array.set(microD,idx,array.get(microD,idx)+1)
 
+// V4.2 experimental M1 engine. No broker execution.
+// Context modules VOLT, COMPRESSION, ANOMALY and CONSENSUS are not independent directional votes.
+finalPage = infoPage == "FINAL TEST"
+finalPayout = input.float(80.0,"FINAL: выплата (%)",minval=1,maxval=100,group=G_RESEARCH)
+finalStart = input.time(0,"FINAL: начало нового теста (0 = история)",group=G_RESEARCH)
+finalM1 = timeframe.in_seconds() == 60
+var array<float> finalSkill = array.new_float(57,0.0)
+var array<float> finalMass = array.new_float(57,0.0)
+var int finalDir = 0
+var int finalExpiry = na
+var float finalEntry = na
+var int finalTier = 0
+var float finalScore = 0.0
+var int finalW = 0
+var int finalL = 0
+var int finalD = 0
+var int finalSkip = 0
+var int finalBars = 0
+var array<int> finalTierW = array.new_int(3,0)
+var array<int> finalTierL = array.new_int(3,0)
+var int finalCandidate = 0
+var int finalQuality = 0
+var float finalEstimate = na
+var int finalEvidence = 0
+bool finalBuy = false
+bool finalSell = false
+if finalPage and finalM1 and barstate.isconfirmed
+    if not na(finalExpiry) and time_close >= finalExpiry
+        if time_close == finalExpiry
+            outcome = finalDir*(close-finalEntry)
+            if outcome > 0
+                finalW += 1
+                array.set(finalTierW,finalTier-1,array.get(finalTierW,finalTier-1)+1)
+            else if outcome < 0
+                finalL += 1
+                array.set(finalTierL,finalTier-1,array.get(finalTierL,finalTier-1)+1)
+            else
+                finalD += 1
+        else
+            finalSkip += 1
+        finalDir := 0
+        finalExpiry := na
+    pv = array.from(vMomentum[1],vPressure[1],vReversal[1],vExhaustion[1],vStructure[1],vLiquidity[1],vDisplacement[1],vEfficiency[1],vRegime[1],vMtf[1],vDistance[1],microDna[1],microSeq[1],microFalse[1],microShift[1],microImpulse[1],microFatigue[1],microReject[1],microBalance[1])
+    cv = array.from(vMomentum,vPressure,vReversal,vExhaustion,vStructure,vLiquidity,vDisplacement,vEfficiency,vRegime,vMtf,vDistance,microDna,microSeq,microFalse,microShift,microImpulse,microFatigue,microReject,microBalance)
+    for j = 0 to 56
+        array.set(finalSkill,j,array.get(finalSkill,j)*math.exp(-1.0/300))
+        array.set(finalMass,j,array.get(finalMass,j)*math.exp(-1.0/300))
+    if adaptContiguous
+        for m = 0 to 18
+            outcome = array.get(pv,m)*(close-close[1])
+            if not na(outcome) and outcome != 0
+                j = adaptRegime[1]*19+m
+                array.set(finalSkill,j,array.get(finalSkill,j)+math.sign(outcome))
+                array.set(finalMass,j,array.get(finalMass,j)+1)
+    float oldSum = 0.0
+    float oldMass = 0.0
+    float newSum = 0.0
+    float newMass = 0.0
+    int active = 0
+    for m = 0 to 18
+        j = adaptRegime*19+m
+        v = array.get(cv,m)
+        n = array.get(finalMass,j)
+        if not na(v) and v != 0 and n >= 20
+            weight = array.get(finalSkill,j)/(n+30)
+            if m < 11
+                oldSum += v*weight
+                oldMass += math.abs(weight)
+            else
+                newSum += v*weight
+                newMass += math.abs(weight)
+            active += 1
+    oldScore = oldMass > 0 ? oldSum/oldMass : 0.0
+    newScore = newMass > 0 ? newSum/newMass : 0.0
+    combined = (oldScore+newScore)/2
+    finalEstimate := 100*combined
+    finalEvidence := active
+    finalQuality := math.abs(combined)>=0.8 ? 3 : math.abs(combined)>=0.6 ? 2 : math.abs(combined)>=0.4 ? 1 : 0
+    finalCandidate := active>=4 and oldMass>=0.1 and newMass>=0.05 and oldScore*newScore>0 and finalQuality>0 ? (combined>0 ? 1 : -1) : 0
+    if time_close >= finalStart
+        finalBars += 1
+        if finalDir == 0 and finalCandidate != 0
+            finalDir := finalCandidate
+            finalExpiry := time_close+60000
+            finalEntry := close
+            finalTier := finalQuality
+            finalScore := finalEstimate
+            finalBuy := finalDir==1
+            finalSell := finalDir==-1
+finalRemaining = na(finalExpiry) ? 0 : int(math.max(0,math.ceil((finalExpiry-(barstate.isrealtime ? timenow : time_close))/1000.0)))
+finalDisplay = finalRemaining>0 ? finalDir : 0
+finalN = finalW+finalL
+finalRate = finalN>0 ? 100.0*finalW/finalN : na
+finalBreakEven = 100.0/(1+finalPayout/100)
+finalNet = finalW*finalPayout/100-finalL
+
 var int pendingDecision = 0
 var int pendingCount = 0
 var int stableDecision = 0
@@ -805,8 +901,10 @@ displayActiveVotes = stableActiveVotes
 confirmed = barstate.isconfirmed
 
 // На графике только итоговые стрелки и необязательные ближайшие уровни.
-plotshape(showSignals and confirmedBuyEvent, title="SNIPER: ПОКУПКА", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="SN")
-plotshape(showSignals and confirmedSellEvent, title="SNIPER: ПРОДАЖА", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="SN")
+plotshape(showSignals and not finalPage and confirmedBuyEvent, title="SNIPER: ПОКУПКА", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="SN")
+plotshape(showSignals and not finalPage and confirmedSellEvent, title="SNIPER: ПРОДАЖА", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="SN")
+plotshape(showSignals and finalBuy, title="FINAL TEST UP", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="T")
+plotshape(showSignals and finalSell, title="FINAL TEST DOWN", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="T")
 plot(resistance, "SNIPER: ближайшее сопротивление", color=color.new(color.red, 75), linewidth=1, style=plot.style_linebr)
 plot(support, "SNIPER: ближайшая поддержка", color=color.new(color.lime, 75), linewidth=1, style=plot.style_linebr)
 
@@ -814,7 +912,7 @@ plot(support, "SNIPER: ближайшая поддержка", color=color.new(c
 var table panel = table.new(position.bottom_left, 3, 9, border_width=0)
 if barstate.islast
     table.clear(panel, 0, 0, 2, 8)
-    if showDecision
+    if showDecision and not finalPage
         table.cell(panel, 0, 0, "SNIPER LAB", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 0, decision, text_color=decisionColor, text_size=infoTextSize)
         table.cell(panel, 2, 0, displayDecision != 0 ? str.tostring(remainingSeconds) + " с" : "", text_color=decisionColor, text_size=infoTextSize)
@@ -1250,7 +1348,33 @@ if barstate.islast
                 table.cell(panel,2,rank+4,str.tostring(nTotal)+" · "+str.tostring(passed)+"/5",text_color=color.white,text_size=infoTextSize)
             else
                 table.cell(panel,0,rank+4,"Мало данных",text_color=color.silver,text_size=infoTextSize)
-    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage and not adaptPage and not optPage and not microPage
+    if finalPage
+        fc = finalDisplay==1 ? color.lime : finalDisplay==-1 ? color.red : color.orange
+        table.cell(panel,0,0,"FINAL · ДЕМО",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,0,not finalM1 ? "ТОЛЬКО M1" : finalDisplay==1 ? "ПОКУПКА" : finalDisplay==-1 ? "ПРОДАЖА" : "ОЖИДАНИЕ",text_color=fc,text_size=infoTextSize)
+        table.cell(panel,2,0,finalDisplay!=0 ? str.tostring(finalRemaining)+" с" : "",text_color=fc,text_size=infoTextSize)
+        table.cell(panel,0,1,"ОЦЕНКА / УРОВ.",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,1,str.tostring(finalDisplay!=0 ? finalScore : finalEstimate,"#.0"),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,1,finalDisplay!=0 ? str.tostring(finalTier)+"/3" : "—",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,2,"ПРОГНОЗЫ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,2,str.tostring(finalN)+" / "+str.tostring(finalD),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,2,str.tostring(finalSkip)+" проп.",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,3,"ТОЧН. / БЕЗУБ.",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,3,finalN>0 ? str.tostring(finalRate,"#.0")+"%" : "—",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,3,str.tostring(finalBreakEven,"#.0")+"%",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,4,"В / П · ИТОГ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,4,str.tostring(finalW)+"/"+str.tostring(finalL),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,4,str.tostring(finalNet,"#.00")+" ед.",text_color=color.white,text_size=infoTextSize)
+        for t = 0 to 2
+            w = array.get(finalTierW,t)
+            l = array.get(finalTierL,t)
+            table.cell(panel,0,t+5,"УРОВЕНЬ "+str.tostring(t+1),text_color=color.white,text_size=infoTextSize)
+            table.cell(panel,1,t+5,w+l>0 ? str.tostring(100.0*w/(w+l),"#.0")+"%" : "—",text_color=color.white,text_size=infoTextSize)
+            table.cell(panel,2,t+5,str.tostring(w+l),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,8,"НЕ ПРОВЕРЕНО",text_color=color.orange,text_size=infoTextSize)
+        table.cell(panel,1,8,str.tostring(finalBars)+" св.",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,8,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
+    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage and not adaptPage and not optPage and not microPage and not finalPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
@@ -1287,7 +1411,7 @@ plot(effScore, "10 EFFICIENCY", display=display.data_window)
 plot(anomalyScore, "13 ANOMALY", display=display.data_window)
 plot(nearestDist, "14 DISTANCE (средние диапазоны)", display=display.data_window)
 
-alertcondition(confirmedBuyEvent, "SNIPER LAB: ПОКУПКА", "SNIPER LAB: направленные модели согласованно указывают вверх.")
-alertcondition(confirmedSellEvent, "SNIPER LAB: ПРОДАЖА", "SNIPER LAB: направленные модели согласованно указывают вниз.")
-alertcondition(confirmed and decision == "ОЖИДАНИЕ", "SNIPER LAB: ОЖИДАНИЕ", "SNIPER LAB: недостаточно согласованных подтверждений.")
-alertcondition(confirmed and conflict, "SNIPER LAB: КОНФЛИКТ МОДЕЛЕЙ", "SNIPER LAB: активны противоположные направленные оценки.")
+alertcondition(not finalPage and confirmedBuyEvent, "SNIPER LAB: ПОКУПКА", "SNIPER LAB: направленные модели согласованно указывают вверх.")
+alertcondition(not finalPage and confirmedSellEvent, "SNIPER LAB: ПРОДАЖА", "SNIPER LAB: направленные модели согласованно указывают вниз.")
+alertcondition(not finalPage and confirmed and decision == "ОЖИДАНИЕ", "SNIPER LAB: ОЖИДАНИЕ", "SNIPER LAB: недостаточно согласованных подтверждений.")
+alertcondition(not finalPage and confirmed and conflict, "SNIPER LAB: КОНФЛИКТ МОДЕЛЕЙ", "SNIPER LAB: активны противоположные направленные оценки.")
