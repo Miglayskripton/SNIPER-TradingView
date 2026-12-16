@@ -2075,7 +2075,7 @@ if barstate.islast
                 table.cell(panel,2,row+4,str.tostring(n)+" · "+str.tostring(net,"#.0"),text_color=n<f43Min ? color.silver : net>0 ? color.lime : color.red,text_size=infoTextSize)
             else
                 table.cell(panel,0,row+4,"Мало данных",text_color=color.silver,text_size=infoTextSize)
-    if showInfo and not v6Page and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage and not adaptPage and not optPage and not microPage and not finalPage
+    if showInfo and not v6Page and not v7Page and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage and not adaptPage and not optPage and not microPage and not finalPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
