@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V4.0 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.0", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.1 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.1", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("Оптимизатор", "Страница меню", options=["Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("Микроструктура", "Страница меню", options=["Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -661,6 +661,48 @@ if optPage and barstate.isconfirmed
             threshold = 0.10 + t * 0.05
             array.set(optPred, a * 10 + t, active >= 3 and mass >= 0.15 and math.abs(weighted) >= threshold * mass ? (weighted > 0 ? 1 : -1) : 0)
 
+// V4.1: experimental OHLC patterns, no order-flow claims.
+microPage = infoPage == "Микроструктура"
+microBase = math.max(nz(rangeBase[1], span), syminfo.mintick)
+microBody = (close - open) / span
+microLoc = (2 * close - high - low) / span
+microUpper = (high - math.max(open, close)) / span
+microLower = (math.min(open, close) - low) / span
+microHi = ta.highest(high[1], 5)
+microLo = ta.lowest(low[1], 5)
+microDna = microBody > 0.45 and microLoc > 0.65 ? 1 : microBody < -0.45 and microLoc < -0.65 ? -1 : 0
+microSeq = close > close[1] and close[1] < close[2] and close[2] < close[3] and close > (high[1]+low[1])/2 ? 1 : close < close[1] and close[1] > close[2] and close[2] > close[3] and close < (high[1]+low[1])/2 ? -1 : 0
+microFalse = low < microLo and close > microLo and microLoc > 0.2 and not (high > microHi) ? 1 : high > microHi and close < microHi and microLoc < -0.2 and not (low < microLo) ? -1 : 0
+microPressure = microBody * math.abs(microLoc)
+microPrior = (microPressure[1]+microPressure[2]+microPressure[3])/3
+microShift = microPrior < -0.2 and microPressure > 0.3 ? 1 : microPrior > 0.2 and microPressure < -0.3 ? -1 : 0
+microImpulse = span[1] > 1.5 * microBase[1] and microBody[1] > 0.65 and low >= (open[1]+close[1])/2 and close > close[1] ? 1 : span[1] > 1.5 * microBase[1] and microBody[1] < -0.65 and high <= (open[1]+close[1])/2 and close < close[1] ? -1 : 0
+microFatigue = microBody[1] < 0 and microBody[2] < 0 and microBody[3] < 0 and math.abs(microBody[1]) < math.abs(microBody[2]) and microBody > 0.25 ? 1 : microBody[1] > 0 and microBody[2] > 0 and microBody[3] > 0 and math.abs(microBody[1]) < math.abs(microBody[2]) and microBody < -0.25 ? -1 : 0
+microReject = microLower > 0.55 and microUpper < 0.2 and microLoc > 0.4 ? 1 : microUpper > 0.55 and microLower < 0.2 and microLoc < -0.4 ? -1 : 0
+microBalance = math.abs(close[1]-close[4]) < microBase * 0.5 and span > microBase * 1.2 ? (close > ta.highest(high[1],3) and microBody > 0.5 ? 1 : close < ta.lowest(low[1],3) and microBody < -0.5 ? -1 : 0) : 0
+var array<string> microNames = array.from("DNA","SEQ","FALSE","SHIFT","IMPULSE","FATIGUE","REJECT","BALANCE")
+var array<int> microW = array.new_int(400,0)
+var array<int> microL = array.new_int(400,0)
+var array<int> microD = array.new_int(400,0)
+var array<int> microCov = array.new_int(10,0)
+if microPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableBlock * 10
+    b = int(math.floor(robustAge / stableBlock))
+    array.set(microCov,b,array.get(microCov,b)+1)
+    for h = 1 to 5
+        if (stableHorizon == 0 or h == stableHorizon) and bar_index >= h + 6 and robustAge % stableBlock + h < stableBlock and time_close - time_close[h] == int(timeframe.in_seconds()*1000)*h
+            mv = array.from(microDna[h],microSeq[h],microFalse[h],microShift[h],microImpulse[h],microFatigue[h],microReject[h],microBalance[h])
+            for m = 0 to 7
+                v = array.get(mv,m)
+                if v != 0
+                    idx = b*40+m*5+h-1
+                    outcome = v*(close-close[h])
+                    if outcome > 0
+                        array.set(microW,idx,array.get(microW,idx)+1)
+                    else if outcome < 0
+                        array.set(microL,idx,array.get(microL,idx)+1)
+                    else
+                        array.set(microD,idx,array.get(microD,idx)+1)
+
 var int pendingDecision = 0
 var int pendingCount = 0
 var int stableDecision = 0
@@ -1145,7 +1187,70 @@ if barstate.islast
         table.cell(panel, 0, 8, "CONS. " + str.tostring(coverage), text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 8, bw + bl > 0 ? str.tostring(100.0 * bw / (bw + bl), "#.0") + "% общ." : "—", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 8, str.tostring(bw + bl), text_color=color.white, text_size=infoTextSize)
-    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage and not adaptPage and not optPage
+    if showInfo and microPage
+        table.cell(panel,0,3,"MICRO "+str.tostring(array.sum(microCov))+"/"+str.tostring(stableBlock*10),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,3,"ОБУЧ/ПРОВ · МИН",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,3,"N · УСП",text_color=color.white,text_size=infoTextSize)
+        scores = array.new_float(80,-1.0)
+        trainRates = array.new_float(80,0.0)
+        for k = 0 to 79
+            idx = int(math.floor(k/2))
+            h = idx%5+1
+            if stableHorizon == 0 or h == stableHorizon
+                int tw = 0
+                int tn = 0
+                bool eligible = true
+                float score = 1.0
+                for b = 5 to 9
+                    w = array.get(microW,b*40+idx)
+                    l = array.get(microL,b*40+idx)
+                    n = w+l
+                    wins = k%2==0 ? w : l
+                    tw += wins
+                    tn += n
+                    if n < labMinTest or array.get(microCov,b) != stableBlock
+                        eligible := false
+                    else
+                        p = wins/float(n)
+                        z = 1.96
+                        bound = (p+z*z/(2*n)-z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                        score := math.min(score,bound)
+                if eligible and tn >= labMinTrain
+                    array.set(scores,k,score)
+                    array.set(trainRates,k,100.0*tw/tn)
+        for rank = 0 to 4
+            best = array.max(scores)
+            if best >= 0
+                k = array.indexof(scores,best)
+                array.set(scores,k,-1.0)
+                idx = int(math.floor(k/2))
+                m = int(math.floor(idx/5))
+                h = idx%5+1
+                rev = k%2==1
+                int nTotal = 0
+                int wTotal = 0
+                int passed = 0
+                int valid = 0
+                float minRate = 100.0
+                for b = 0 to 4
+                    w = array.get(microW,b*40+idx)
+                    l = array.get(microL,b*40+idx)
+                    n = w+l
+                    wins = rev ? l : w
+                    nTotal += n
+                    wTotal += wins
+                    if n >= labMinTest and array.get(microCov,b) >= stableBlock-(b==0 ? 1 : 0)
+                        rate = 100.0*wins/n
+                        valid += 1
+                        minRate := math.min(minRate,rate)
+                        passed += rate > 50 ? 1 : 0
+                name = array.get(microNames,m)+" "+str.tostring(h)+(rev ? " О" : " П")
+                table.cell(panel,0,rank+4,name,text_color=color.white,text_size=infoTextSize)
+                table.cell(panel,1,rank+4,str.tostring(array.get(trainRates,k),"#.0")+"/"+(nTotal>0 ? str.tostring(100.0*wTotal/nTotal,"#.0") : "—")+" · "+(valid==5 ? str.tostring(minRate,"#.0") : "мало "+str.tostring(valid)+"/5"),text_color=color.white,text_size=infoTextSize)
+                table.cell(panel,2,rank+4,str.tostring(nTotal)+" · "+str.tostring(passed)+"/5",text_color=color.white,text_size=infoTextSize)
+            else
+                table.cell(panel,0,rank+4,"Мало данных",text_color=color.silver,text_size=infoTextSize)
+    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage and not adaptPage and not optPage and not microPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
