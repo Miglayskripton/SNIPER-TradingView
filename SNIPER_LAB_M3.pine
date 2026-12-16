@@ -1274,6 +1274,8 @@ m3Family = input.string("Направление/режим","AUTO: семейс�
 m3Count = m3Grid*6
 f_m3_mode(int m) =>
     m3Family=="Направление/режим" ? (m==0 ? "БАЗ" : m==1 ? "В" : m==2 ? "Н" : m==3 ? "ТР" : m==4 ? "БОК" : "ПЕР") : (m==0 ? "БАЗ" : m==1 ? "00–08" : m==2 ? "08–16" : m==3 ? "16–24" : m==4 ? "АД1" : "АД2")
+var m3TrainW = array.new_int(m3Count*10,0)
+var m3TrainL = array.new_int(m3Count*10,0)
 var m3BlockW = array.new_int(m3Count*10,0)
 var m3BlockL = array.new_int(m3Count*10,0)
 m3VolRatio = v7Scale/ta.sma(v7Scale,120)
@@ -1305,6 +1307,13 @@ if m3Freq and barstate.isconfirmed
                     for g=0 to 1
                         if g==0 or array.get(m3Admit,k)
                             idx=k*4+g*2+phase
+                            if phase==0 and o!=0
+                                tb=int(math.min(4,math.floor(5.0*bar_index/math.max(1,m3Split+1))))
+                                ti=(k*2+g)*5+tb
+                                if o>0
+                                    array.set(m3TrainW,ti,array.get(m3TrainW,ti)+1)
+                                else
+                                    array.set(m3TrainL,ti,array.get(m3TrainL,ti)+1)
                             if phase==1 and o!=0
                                 block=int(math.min(4,math.max(0,math.floor(5.0*(bar_index-m3Split-1)/math.max(1,last_bar_index-m3Split)))))
                                 bi=(k*2+g)*5+block
@@ -1497,7 +1506,7 @@ if barstate.islast
         f_module_cell(panel,7,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","15 мод.",color.white)
         f_module_cell(panel,8,"СТАТУС",displayDecision!=0 ? "ПРОГНОЗ" : v7Status,"Проп. "+str.tostring(skipped),color.orange)
     if m3Freq
-        f_module_cell(panel,0,"M3 1.4","AUTO LAB",str.tostring(m3Count*2)+" ком.",color.white)
+        f_module_cell(panel,0,"M3 1.5","STABLE LAB",str.tostring(m3Count*2)+" ком.",color.white)
         f_module_cell(panel,1,"ПОРОГ / З","ОБУЧ / ТЕСТ","N / ИТОГ / СЕР",color.white)
         ranksM3=array.new_float(m3Count*2,-1e10)
         for k=0 to m3Count*2-1
@@ -1509,7 +1518,23 @@ if barstate.islast
                 p=w/float(n)
                 net=w*finalPayout/100-l
                 score=m3Rank=="Частота" ? n : m3Rank=="Итог" ? net : m3Rank=="Точность" ? p : (p+1.9208/n-1.96*math.sqrt((p*(1-p)+0.9604/n)/n))/(1+3.8416/n)
-                array.set(ranksM3,k,score)
+                int trainCovered=0
+                int trainGood=0
+                float minRate=1.0
+                float maxRate=0.0
+                for j=0 to 4
+                    bw=array.get(m3TrainW,k*5+j)
+                    bl=array.get(m3TrainL,k*5+j)
+                    bn=bw+bl
+                    if bn>=5
+                        trainCovered+=1
+                        trainGood+=bw*finalPayout/100-bl>0 ? 1 : 0
+                        br=bw/float(bn)
+                        minRate:=math.min(minRate,br)
+                        maxRate:=math.max(maxRate,br)
+                if net>0 and trainCovered>=4 and trainGood>=3 and trainGood*4>=trainCovered*3
+                    stableScore=score-(m3Rank=="Итог" or m3Rank=="Частота" ? n*0.25*(maxRate-minRate) : 0.25*(maxRate-minRate))
+                    array.set(ranksM3,k,stableScore)
         for row=0 to 4
             best=array.max(ranksM3)
             if best>-1e9
@@ -1533,7 +1558,16 @@ if barstate.islast
                 f_module_cell(panel,2+row,str.tostring(m3Low+(stream%m3Grid)*m3Step,"#.0")+" "+f_m3_mode(int(math.floor(stream/m3Grid)))+(k%2==1 ? "+" : "-"),str.tostring(100.0*tw/(tw+tl),"#.0")+"/"+(n>0 ? str.tostring(100.0*w/n,"#.0") : "—"),str.tostring(n)+" / "+str.tostring(net,"#.0")+" / "+str.tostring(array.get(m3Worst,idx+1))+" "+str.tostring(good)+"/"+str.tostring(covered),n<m3Min ? color.silver : net>0 ? color.lime : color.red)
             else
                 f_module_cell(panel,2+row,"Мало данных","—","—",color.silver)
-        f_module_cell(panel,7,"70/30","МАЛО N = СЕР.","БЛ+ / БЛ",color.orange)
+        baseK=int(math.round((53.0-m3Low)/m3Step))
+        if baseK>=0 and baseK<m3Grid and math.abs(m3Low+baseK*m3Step-53.0)<0.0001
+            baseIdx=baseK*4+1
+            bw=array.get(m3Wins,baseIdx)
+            bl=array.get(m3Losses,baseIdx)
+            bn=bw+bl
+            bnet=bw*finalPayout/100-bl
+            f_module_cell(panel,7,"БАЗА 53-",bn>0 ? str.tostring(100.0*bw/bn,"#.0")+"%" : "—",str.tostring(bn)+" / "+str.tostring(bnet,"#.0"),color.orange)
+        else
+            f_module_cell(panel,7,"БАЗА 53-","ВНЕ СЕТКИ","70/30",color.orange)
         f_module_cell(panel,8,"БАЗА 53%",decision,v7UseGate ? "Защита ВКЛ" : "Защита ВЫКЛ",decisionColor)
     if v7Diag
         f_module_cell(panel,0,"SNIPER M3","ДИАГНОСТИКА","ДЕМО",color.white)
