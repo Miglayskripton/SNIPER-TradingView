@@ -220,28 +220,48 @@ def research(db):
     (ROOT/'research_v8.json').write_text(json.dumps(dict(report=report,models=models),ensure_ascii=False))
     with LOCK: STATE.update(research=report,selected=selected,holdout=final)
 def fast_fold(args):
-    rows,rate,threshold=args
+    rows,kind,rate=args
     ts=[r[0] for r in rows]; c=[r[1] for r in rows]
-    w=[0.0]*6; wins=losses=draws=0; last=-1
-    split=int(len(c)*.7)
-    for i in range(14,len(c)-3):
-        j=i-3
-        if j>=14 and ts[i]-ts[j]==180 and ts[j]-ts[j-14]==840:
-            x=features(c,j); d=c[i]-c[j]
-            if d:
-                e=float(d>0)-predict(w,x)
-                w=[max(-3,min(3,v+rate*(e*z-.001*v))) for v,z in zip(w,x)]
-        if i<split or i<last or ts[i]-ts[i-14]!=840 or ts[i+3]-ts[i]!=180: continue
-        p=predict(w,features(c,i))
-        if abs(p-.5)<threshold-.5: continue
-        d=(c[i+3]-c[i])*(1 if p>.5 else -1)
-        wins+=d>0; losses+=d<0; draws+=d==0; last=i+3
-    return dict(rate=rate,threshold=threshold,wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2))
+    def vec(i):
+        d=[c[j]-c[j-1] for j in range(i-59,i+1)]
+        scale=max(sum(map(abs,d))/60,1e-8)
+        x=[1.]
+        for k in (3,8,15,30,60):
+            q=d[-k:]; move=sum(q); path=sum(map(abs,q))
+            x.extend([max(-4,min(4,move/(scale*math.sqrt(k)))),move/max(path,1e-8),sum(v>0 for v in q)/k-.5])
+        x.extend([max(-4,min(4,(c[i]-sum(c[i-19:i+1])/20)/(scale*4))),sum(map(abs,d[-5:]))/(5*scale)-1])
+        if kind%2: x.extend([v*abs(v) for v in x[1:]])
+        return x
+    w=[0.]*len(vec(60)); split=int(len(c)*.6); hold=int(len(c)*.8)
+    thresholds=(.53,.55,.57,.60,.63,.66)
+    stats={t:[0,0,0,-1] for t in thresholds}; selected=None; final=[0,0,0,-1]
+    pending={}
+    for i in range(60,len(c)):
+        if i==hold:
+            eligible=[t for t,v in stats.items() if v[0]+v[1]>=50 and .8*v[0]-v[1]>0]
+            selected=max(eligible,key=lambda t:.8*stats[t][0]-stats[t][1]) if eligible else None
+        old=pending.pop(i,None)
+        if old is not None:
+            j,x,p=old
+            if ts[i]-ts[j]==180:
+                d=c[i]-c[j]
+                targets=stats.items() if split<=j and i<hold else [(selected,final)] if j>=hold and selected is not None else []
+                for t,v in targets:
+                    if j>=v[3] and abs(p-.5)>=t-.5:
+                        outcome=d*(1 if p>.5 else -1)
+                        v[0]+=outcome>0;v[1]+=outcome<0;v[2]+=outcome==0;v[3]=i
+                if d:
+                    e=float(d>0)-p
+                    w=[max(-3,min(3,v+rate*(e*z-.003*v))) for v,z in zip(w,x)]
+        if ts[i]-ts[i-60]==3600:
+            x=vec(i);pending[i+3]=(i,x,predict(w,x))
+    wins,losses,draws,_=final
+    return dict(rate=rate,kind=kind,threshold=selected,wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2),accepted=selected is not None and wins+losses>=50 and .8*wins-losses>0)
 
 def fast_replay(db):
-    rows=db.execute('SELECT t,c FROM candles ORDER BY t DESC LIMIT 12000').fetchall()[::-1]
+    rows=db.execute('SELECT t,c FROM candles ORDER BY t DESC LIMIT 24000').fetchall()[::-1]
     if len(rows)<1000: return []
-    jobs=[(rows,r,t) for r in (.003,.01,.025,.05) for t in (.54,.58)]
+    jobs=[(rows,k,r) for k in (0,1) for r in (.001,.003,.01,.025)]
     with ProcessPoolExecutor(max_workers=8,mp_context=mp.get_context('spawn')) as pool:
         return list(pool.map(fast_fold,jobs))
 
@@ -377,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V9.3 FAST</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'TURBO: 8 процессов признаков / бюджет 2048 МБ','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'LR '+m.rate+' / '+m.threshold+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style><h2>SNIPER AI MOBILE V9.4 LAB</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Вычисления: '+(d.backend||'—'),'TURBO: 8 процессов признаков / бюджет 2048 МБ','Исследовано: '+(d.research_done||0)+' / '+(d.research_total||0),'Скорость: '+(d.research_speed||0)+' свеч/с','Осталось (с): '+(d.research_eta??'—'),'История кандидата: '+(d.candidate_history||0),d.candidate_error_text||'','Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'БЫСТРЫЙ ТЕСТ: '+(d.fast_running?'Выполняется':d.fast_results?'Завершён':'—'),...(d.fast_results||[]).map(m=>'М'+(m.kind+1)+' LR '+m.rate+' / '+(m.threshold??'нет отбора')+': '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | '+(m.accepted?'прошёл контроль':'не прошёл')),d.fast_error||'','Историческая проверка (не онлайн):',...Object.entries(d.historical_comparison||{}).map(([k,m])=>(k==='base'?'База':'Кандидат')+': '+m.checked+' прогнозов, '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net),d.comparison_error||'','Фоновая проверка (ждать не нужно): '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||'', 'ИСТОРИЧЕСКИЙ ТРЕНАЖЁР','Отбор: '+(d.selected?d.selected.join(' / '):'Нет устойчивой модели'),'Контроль: '+(d.selected&&d.holdout?d.holdout.w+' / '+d.holdout.l+' / '+d.holdout.d:'Не проводился'),...(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>m.name+' @ '+m.threshold+': '+m.accuracy+'% | '+m.wins+'/'+m.losses+'/'+m.draws+' | итог '+m.net+' | блоки '+m.positive_blocks+'/4'),d.research_error||'','История: пакет '+(d.history_page||0)+', получено '+(d.history_returned||0)+', новых '+(d.history_added||0),d.history_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
