@@ -1264,7 +1264,7 @@ if v7Page and barstate.isconfirmed
             else
                 v7BlockedGate += 1
 // Independent non-overlapping shadow streams; no changes to main admission.
-var array<float> m3Thresholds = array.from(0.50,0.51,0.52,0.525,0.53,0.54)
+var array<float> m3Thresholds = array.from(0.526,0.527,0.528,0.529,0.53,0.531)
 var array<int> m3Dirs = array.new_int(6,0)
 var array<int> m3Times = array.new_int(6,0)
 var array<int> m3Bars = array.new_int(6,0)
@@ -1444,7 +1444,7 @@ if barstate.islast
         f_module_cell(panel,7,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","15 мод.",color.white)
         f_module_cell(panel,8,"СТАТУС",displayDecision!=0 ? "ПРОГНОЗ" : v7Status,"Проп. "+str.tostring(skipped),color.orange)
     if m3Freq
-        f_module_cell(panel,0,"M3 1.1","ЧАСТОТА","ДЕМО",color.white)
+        f_module_cell(panel,0,"M3 1.2","ЧАСТОТА","ДЕМО",color.white)
         f_module_cell(panel,1,"ПОРОГ","ТОЧНОСТЬ","N / ИТОГ",color.white)
         for k=0 to 5
             w=array.get(m3Wins,k)
