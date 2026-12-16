@@ -2,7 +2,7 @@ import csv, json, math, os, sqlite3, urllib.request, datetime, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-DB=ROOT/'memory.sqlite3'
+DB=ROOT/'deriv_memory.sqlite3'
 LOCK=threading.Lock()
 STATE={'status':'Загрузка','progress':0}
 def sigmoid(z): return 1/(1+math.exp(-max(-20,min(20,z))))
@@ -10,12 +10,28 @@ def features(c,i):
     a=max(sum(abs(c[j]-c[j-1]) for j in range(i-13,i+1))/14,1e-8)
     return [1.0]+[max(-4,min(4,(c[i]-c[i-k])/(a*math.sqrt(k)))) for k in (1,3,5,10,14)]
 def predict(w,x): return sigmoid(sum(a*b for a,b in zip(w,x)))
-def download():
-    # Yahoo Finance public endpoint: recent M1 history, not a guaranteed feed.
-    url='https://query1.finance.yahoo.com/v8/finance/chart/EURUSD=X?interval=1m&range=7d'
-    req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'})
-    with urllib.request.urlopen(req,timeout=30) as f: r=json.load(f)['chart']['result'][0]
-    return [(int(t),float(c)) for t,c in zip(r['timestamp'],r['indicators']['quote'][0]['close']) if c is not None and t+60<=time.time()]
+def download(db):
+    import websocket
+    ws=websocket.create_connection('wss://ws.derivws.com/websockets/v3?app_id=1089',timeout=30)
+    def request(payload):
+        ws.send(json.dumps(payload))
+        while True:
+            data=json.loads(ws.recv())
+            if 'error' in data: raise RuntimeError(data['error']['message'])
+            if data.get('msg_type')=='candles': return data['candles']
+    try:
+        existing=db.execute('SELECT count(*),max(t) FROM candles').fetchone()
+        end=int(time.time())//60*60-1
+        pages=20 if existing[0]<100000 else 1
+        for page in range(pages):
+            candles=request(dict(ticks_history='frxEURUSD',style='candles',granularity=60,count=5000,end=end))
+            rows=[(int(v['epoch']),float(v['close'])) for v in candles if int(v['epoch'])+60<=time.time()]
+            if not rows: break
+            ingest(db,rows)
+            end=min(t for t,c in rows)-1
+            with LOCK: STATE.update(status='Загрузка Deriv',progress=int(100*(page+1)/pages),candles=db.execute('SELECT count(*) FROM candles').fetchone()[0])
+            if len(rows)<100: break
+    finally: ws.close()
 def ingest(db,rows):
     db.executemany('INSERT OR IGNORE INTO candles VALUES (?,?)',rows);db.commit()
 def train(db):
@@ -57,27 +73,22 @@ def train(db):
     _,k,threshold,val=max(candidates,key=lambda a:a[0])
     w=weights[k]; result=evaluate(w,test,n,threshold)
     model=dict(result,weights=w,learned=learned,candles=n,threshold=threshold,validation=val,model=k+1,models=5,split_time=ts[test],flat_candles=sum(c[i]==c[i-1] for i in range(1,n)),test_start=ts[test])
-    (ROOT/'model.json').write_text(json.dumps(model))
+    (ROOT/'deriv_model.json').write_text(json.dumps(model))
     export(w,threshold)
     with LOCK: STATE.update(model,status='Готово: независимый исторический тест',progress=100,score=round(predict(w,features(c,n-1))*100,2))
 def export(w,threshold):
     terms=' + '.join(f'({int(round(v*100000000))}/100000000)*x{k}' for k,v in enumerate(w))
     lines=['//@version=6','indicator("SNIPER AI MOBILE | EXPORT",overlay=true)','a=math.max(ta.sma(math.abs(close-close[1]),14),0.00000001)','x0=1.0']
     for n,k in enumerate((1,3,5,10,14),1): lines.append(f'x{n}=math.max(-4,math.min(4,(close-close[{k}])/(a*math.sqrt({k}))))')
-    lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar',f'up=ok and p>={threshold:.2f}',f'dn=ok and p<={1-threshold:.2f}','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
+    lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar',f'up=ok and p>={int(round(threshold*100))}/100',f'dn=ok and p<={int(round((1-threshold)*100))}/100','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
     (ROOT/'SNIPER_AI_EXPORT.pine').write_text('\n'.join(lines)+'\n')
 def worker():
     db=sqlite3.connect(DB);db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
     try:
-        path=ROOT/'history.csv'
-        if path.exists():
-            with path.open() as f: ingest(db,[(int(r['timestamp']),float(r['close'])) for r in csv.DictReader(f)])
-        try: ingest(db,download())
-        except Exception as e:
-            with LOCK: STATE['feed_error']=str(e)
+        download(db)
         train(db)
     except Exception as e:
-        with LOCK: STATE.update(status='Ошибка: '+str(e))
+        with LOCK: STATE.update(status='Ошибка Deriv: '+str(e))
     finally: db.close()
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -89,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE</h2><p>EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V3.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
