@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V4.6 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.6", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.7 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.7", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -15,11 +15,11 @@ minimumVotes = input.int(3, "Минимум направленных подтв�
 decisionThreshold = input.float(35.0, "Минимальный перевес для решения", minval=15, maxval=90, step=1, group=G_MAIN)
 minimumAgreement = input.float(60.0, "Минимальное согласие (%)", minval=50, maxval=100, step=1, group=G_MAIN)
 showDecision = input.bool(true, "Показывать итоговую панель", group=G_MAIN)
-showSignals = input.bool(true, "Показывать стрелки на графике", group=G_MAIN)
+showSignals = input.bool(false, "Показывать стрелки на графике", group=G_MAIN)
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("DNA ADAPTIVE", "Страница меню", options=["DNA ADAPTIVE", "MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("DNA HYBRID", "Страница меню", options=["DNA HYBRID", "DNA ADAPTIVE", "MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -706,7 +706,8 @@ if microPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableB
 // V4.2 experimental M1 engine. No broker execution.
 // Context modules VOLT, COMPRESSION, ANOMALY and CONSENSUS are not independent directional votes.
 f44Page = infoPage == "FINAL 4.4"
-dnaAdaptive = infoPage == "DNA ADAPTIVE"
+dnaHybrid = infoPage == "DNA HYBRID"
+dnaAdaptive = infoPage == "DNA ADAPTIVE" or dnaHybrid
 dnaPage = infoPage == "MARKET DNA"
 finalResearch = infoPage == "FINAL 4.3" or f44Page or dnaPage or dnaAdaptive
 finalPage = infoPage == "FINAL TEST" or finalResearch
@@ -805,7 +806,7 @@ finalNet = finalW*finalPayout/100-finalL
 
 // V4.3: fixed chronological holdout, rank by training only.
 // 5 horizons x 2 orientations x 3 quality tiers x 2 entry directions.
-f43Depth = input.int(1500,"4.3: свечей на половину",minval=200,maxval=5000,group=G_RESEARCH)
+f43Depth = input.int(1000,"4.3: свечей на половину",minval=200,maxval=5000,group=G_RESEARCH)
 f43Offset = input.int(0,"4.3: смещение",minval=0,maxval=5000,group=G_RESEARCH)
 f43Min = input.int(30,"4.3: минимум обучения",minval=10,maxval=500,group=G_RESEARCH)
 var int f43Anchor = last_bar_index
@@ -946,8 +947,8 @@ if dnaPage and finalM1 and barstate.isconfirmed and f43Age>=0 and f43Age<2*f43De
 
 // V4.6: four independent prequential simulations, pooled context levels.
 // Exponential forgetting on each matured observation, never future outcomes.
-dnaMemory = input.int(100,"DNA A: память (наблюдений)",minval=20,maxval=500,group=G_RESEARCH)
-dnaAMin = input.int(30,"DNA A: минимум эффективных примеров",minval=10,maxval=200,group=G_RESEARCH)
+dnaMemory = input.int(400,"DNA A: память (наблюдений)",minval=20,maxval=500,group=G_RESEARCH)
+dnaAMin = input.int(15,"DNA A: минимум эффективных примеров",minval=10,maxval=200,group=G_RESEARCH)
 var array<float> daW = array.new_float(600,0)
 var array<float> daL = array.new_float(600,0)
 var array<int> daLast = array.new_int(600,-100)
@@ -1008,6 +1009,15 @@ if dnaAdaptive and finalM1 and barstate.isconfirmed and f43Age>=0 and f43Age<2*f
                         p = math.max(w,l)/n
                         z = 1.96
                         bound = (p+z*z/(2*n)-z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                        if dnaHybrid and level>0
+                            parentBins = bins/2
+                            parentKey = int((parentBins-8)*5+(dnaKey%int(parentBins))*5+h-1)
+                            pw = array.get(daW,parentKey)
+                            pl = array.get(daL,parentKey)
+                            pn = pw+pl
+                            // Require agreement with a broader context; no future outcomes.
+                            if pn<dnaAMin or (w-l)*(pw-pl)<=0
+                                bound := 0.0
                         if bound>best
                             best:=bound
                             bh:=h
@@ -1595,7 +1605,7 @@ if barstate.islast
         table.cell(panel,1,8,str.tostring(finalBars)+" св.",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,2,8,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
     if dnaAdaptive
-        table.cell(panel,0,0,"DNA ADAPTIVE",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,0,dnaHybrid ? "DNA HYBRID" : "DNA ADAPTIVE",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,"ПРОВЕРКА",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,0,1,"ОБУЧ / ПРОВ",text_color=color.white,text_size=infoTextSize)
