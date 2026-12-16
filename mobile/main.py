@@ -12,7 +12,19 @@ def features(c,i):
 def predict(w,x): return sigmoid(sum(a*b for a,b in zip(w,x)))
 def download(db):
     import websocket
-    ws=websocket.create_connection('wss://ws.derivws.com/websockets/v3?app_id=1089',timeout=30)
+    ws=None
+    errors=[]
+    for attempt in range(2):
+        for host in ('ws.derivws.com','ws.binaryws.com','ws.deriv.com'):
+            try:
+                with LOCK: STATE.update(status='Подключение: '+host)
+                ws=websocket.create_connection('wss://'+host+'/websockets/v3?app_id=1089',timeout=15,suppress_origin=True)
+                break
+            except Exception as e:
+                errors.append(host+': '+str(getattr(e,'status_code',None) or type(e).__name__))
+        if ws is not None: break
+        time.sleep(3)
+    if ws is None: raise RuntimeError('; '.join(errors))
     def request(payload):
         ws.send(json.dumps(payload))
         while True:
@@ -85,7 +97,11 @@ def export(w,threshold):
 def worker():
     db=sqlite3.connect(DB);db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
     try:
-        download(db)
+        try:
+            download(db)
+        except Exception as e:
+            with LOCK: STATE['feed_error']=str(e)
+            if db.execute('SELECT count(*) FROM candles').fetchone()[0]<200: raise
         train(db)
     except Exception as e:
         with LOCK: STATE.update(status='Ошибка Deriv: '+str(e))
