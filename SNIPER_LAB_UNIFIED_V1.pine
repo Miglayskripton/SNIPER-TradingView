@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары"], group=G_INFO)
+infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -498,6 +498,38 @@ if pairPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableBl
                                 else
                                     array.set(pairL, idx, array.get(pairL, idx) + 1)
 
+// V3.7: fixed causal context filters, evaluated at forecast entry.
+// 11 modules * 5 horizons * 8 filters * 2 directions = 880 candidates.
+qualityPage = infoPage == "Качество"
+qualityMove = math.abs(close - close[3]) / math.max(nz(rangeBase, span) * 3.0, syminfo.mintick)
+qualityPrior = math.abs(close[3] - close[6]) / math.max(nz(rangeBase[3], span) * 3.0, syminfo.mintick)
+var array<int> qualityW = array.new_int(4400, 0)
+var array<int> qualityL = array.new_int(4400, 0)
+var array<int> qualityCoverage = array.new_int(10, 0)
+var array<string> qualityNames = array.from("База", "Сила", "Ускор", "Замед", "Вол+", "Вол-", "Сила+У", "Сила+В")
+if qualityPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableBlock * 10
+    block = int(math.floor(robustAge / stableBlock))
+    array.set(qualityCoverage, block, array.get(qualityCoverage, block) + 1)
+    for h = 1 to 5
+        if (stableHorizon == 0 or h == stableHorizon) and bar_index >= h + 6 and robustAge % stableBlock + h < stableBlock and time_close - time_close[h] == int(timeframe.in_seconds() * 1000) * h and not na(rangeBase[h+3])
+            votes = array.from(vMomentum[h], vPressure[h], vReversal[h], vExhaustion[h], vStructure[h], vLiquidity[h], vDisplacement[h], vEfficiency[h], vRegime[h], vMtf[h], vDistance[h])
+            strong = qualityMove[h] >= 0.6
+            accel = qualityMove[h] >= qualityPrior[h] * 1.25 and qualityMove[h] >= 0.2
+            decel = qualityMove[h] <= qualityPrior[h] * 0.75 and qualityPrior[h] >= 0.2
+            highVol = voltRatio[h] >= 1.25
+            lowVol = voltRatio[h] <= 0.8
+            filters = array.from(true, strong, accel, decel, highVol, lowVol, strong and accel, strong and highVol)
+            for m = 0 to 10
+                outcome = array.get(votes, m) * (close - close[h])
+                if outcome != 0
+                    for f = 0 to 7
+                        if array.get(filters, f)
+                            idx = block * 440 + m * 40 + (h - 1) * 8 + f
+                            if outcome > 0
+                                array.set(qualityW, idx, array.get(qualityW, idx) + 1)
+                            else
+                                array.set(qualityL, idx, array.get(qualityL, idx) + 1)
+
 var int pendingDecision = 0
 var int pendingCount = 0
 var int stableDecision = 0
@@ -833,7 +865,73 @@ if barstate.islast
                 table.cell(panel, 2, rank + 4, str.tostring(totalN) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
             else
                 table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
-    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage
+    if showInfo and qualityPage
+        table.cell(panel, 0, 3, "КАЧ " + str.tostring(array.sum(qualityCoverage)) + "/" + str.tostring(stableBlock * 10), text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 1, 3, "СР/МИН · БАЗА", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 2, 3, "N/БАЗА · УСП", text_color=color.white, text_size=infoTextSize)
+        scores = array.new_float(880, -1.0)
+        for k = 0 to 879
+            idx = int(math.floor(k / 2))
+            h = int(math.floor((idx % 40) / 8)) + 1
+            if stableHorizon == 0 or h == stableHorizon
+                float lowScore = 1.0
+                int totalTrain = 0
+                bool eligible = true
+                for b = 5 to 9
+                    w = array.get(qualityW, b * 440 + idx)
+                    l = array.get(qualityL, b * 440 + idx)
+                    n = w + l
+                    totalTrain += n
+                    if n < labMinTest or array.get(qualityCoverage, b) != stableBlock
+                        eligible := false
+                    else
+                        p = (k % 2 == 0 ? w : l) / float(n)
+                        z = 1.96
+                        bound = (p + z*z/(2*n) - z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                        lowScore := math.min(lowScore, bound)
+                if eligible and totalTrain >= labMinTrain
+                    array.set(scores, k, lowScore)
+        for rank = 0 to 4
+            bestScore = array.max(scores)
+            if bestScore >= 0
+                best = array.indexof(scores, bestScore)
+                idx = int(math.floor(best / 2))
+                m = int(math.floor(idx / 40))
+                h = int(math.floor((idx % 40) / 8)) + 1
+                f = idx % 8
+                reverse = best % 2 == 1
+                for j = 0 to 15
+                    array.set(scores, (idx - f) * 2 + j, -1.0)
+                float sumRate = 0.0
+                float sumBase = 0.0
+                float minRate = 100.0
+                int totalN = 0
+                int totalBase = 0
+                int valid = 0
+                int passed = 0
+                for b = 0 to 4
+                    w = array.get(qualityW, b * 440 + idx)
+                    l = array.get(qualityL, b * 440 + idx)
+                    bw = array.get(qualityW, b * 440 + idx - f)
+                    bl = array.get(qualityL, b * 440 + idx - f)
+                    n = w + l
+                    bn = bw + bl
+                    totalN += n
+                    totalBase += bn
+                    if n >= labMinTest and array.get(qualityCoverage, b) >= stableBlock - (b == 0 ? 1 : 0)
+                        rate = 100.0 * (reverse ? l : w) / n
+                        valid += 1
+                        sumRate += rate
+                        sumBase += 100.0 * (reverse ? bl : bw) / bn
+                        minRate := math.min(minRate, rate)
+                        passed += rate > 50 ? 1 : 0
+                name = str.substring(array.get(moduleNames, m), 0, 3) + " " + str.tostring(h) + (reverse ? " О " : " П ") + array.get(qualityNames, f)
+                table.cell(panel, 0, rank + 4, name, text_color=color.white, text_size=infoTextSize)
+                table.cell(panel, 1, rank + 4, valid == 5 ? str.tostring(sumRate / 5, "#.0") + "/" + str.tostring(minRate, "#.0") + " · " + str.tostring(sumBase / 5, "#.0") : "Мало " + str.tostring(valid) + "/5", text_color=valid == 5 and minRate > 50 ? color.lime : color.silver, text_size=infoTextSize)
+                table.cell(panel, 2, rank + 4, str.tostring(totalN) + "/" + str.tostring(totalBase) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
+            else
+                table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
+    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
