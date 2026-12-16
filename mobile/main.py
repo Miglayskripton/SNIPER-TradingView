@@ -22,35 +22,49 @@ def train(db):
     rows=db.execute('SELECT t,c FROM candles ORDER BY t').fetchall()
     ts=[r[0] for r in rows]; c=[r[1] for r in rows]
     if len(c)<200: raise ValueError('Нужно минимум 200 свечей')
-    split=int(len(c)*.7); w=[0.0]*6; pending=[]; wins=losses=draws=0; bw=bl=0; last=-1; base_last=-1; learned=0
-    for i in range(14,len(c)):
-        if pending and pending[0][0]==i:
-            _,j,x,p=pending.pop(0)
-            if ts[i]-ts[j]==180 and c[i]!=c[j] and i<split:
-                y=float(c[i]>c[j]); e=p-y
-                w=[max(-3,min(3,v+.015*((y-p)*a-.001*v))) for v,a in zip(w,x)];learned+=1
-        if ts[i]-ts[i-14]!=840: continue
-        x=features(c,i);p=predict(w,x)
-        if i+3<len(c):
-            pending.append((i+3,i,x,p))
-            if i>=split and ts[i+3]-ts[i]==180:
-                if i>=last and abs(p-.5)>=.03:
-                    outcome=(c[i+3]-c[i])*(1 if p>.5 else -1)
-                    wins+=outcome>0;losses+=outcome<0;draws+=outcome==0;last=i+3
-                if i>=base_last and c[i]!=c[i-3]:
-                    o=(c[i+3]-c[i])*(1 if c[i]>c[i-3] else -1)
-                    bw+=o>0;bl+=o<0;base_last=i+3
-        if i%500==0:
-            with LOCK: STATE.update(status='Обучение',progress=int(100*i/len(c)))
-    model={'weights':w,'learned':learned,'wins':wins,'losses':losses,'draws':draws,'baseline_wins':bw,'baseline_losses':bl,'candles':len(c),'split_time':ts[split]}
+    n=len(c); split=int(n*.6); test=int(n*.8)
+    rates=[.003,.01,.025,.05,.08]
+    weights=[[0.0]*6 for _ in rates]
+    examples=[]
+    for i in range(14,n-3):
+        if ts[i]-ts[i-14]==840 and ts[i+3]-ts[i]==180:
+            examples.append((i,features(c,i),c[i+3]-c[i]))
+    learned=0
+    for i,x,d in examples:
+        if i+3>=split: break
+        if d==0: continue
+        y=float(d>0)
+        for k,lr in enumerate(rates):
+            w=weights[k]; p=predict(w,x)
+            weights[k]=[max(-3,min(3,v+lr*((y-p)*a-.002*v))) for v,a in zip(w,x)]
+        learned+=1
+        if learned%500==0:
+            with LOCK: STATE.update(status='Обучение пяти моделей',progress=int(70*i/split))
+    def evaluate(w,lo,hi,threshold):
+        wins=losses=draws=0; last=-1
+        for i,x,d in examples:
+            if i<lo or i+3>=hi or i<last: continue
+            p=predict(w,x)
+            if abs(p-.5)<threshold-.5: continue
+            o=d*(1 if p>.5 else -1)
+            wins+=o>0;losses+=o<0;draws+=o==0;last=i+3
+        return dict(wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2))
+    candidates=[]
+    for k,w in enumerate(weights):
+        for threshold in (.52,.53,.55,.58,.60):
+            v=evaluate(w,split,test,threshold)
+            candidates.append((v['net'] if v['wins']+v['losses']>=30 else -1e9,k,threshold,v))
+    _,k,threshold,val=max(candidates,key=lambda a:a[0])
+    w=weights[k]; result=evaluate(w,test,n,threshold)
+    model=dict(result,weights=w,learned=learned,candles=n,threshold=threshold,validation=val,model=k+1,models=5,split_time=ts[test],flat_candles=sum(c[i]==c[i-1] for i in range(1,n)),test_start=ts[test])
     (ROOT/'model.json').write_text(json.dumps(model))
-    export(w)
-    with LOCK: STATE.update(model,status='Готово: исторический тест',progress=100,score=round(predict(w,features(c,len(c)-1))*100,2))
-def export(w):
+    export(w,threshold)
+    with LOCK: STATE.update(model,status='Готово: независимый исторический тест',progress=100,score=round(predict(w,features(c,n-1))*100,2))
+def export(w,threshold):
     terms=' + '.join(f'({int(round(v*100000000))}/100000000)*x{k}' for k,v in enumerate(w))
     lines=['//@version=6','indicator("SNIPER AI MOBILE | EXPORT",overlay=true)','a=math.max(ta.sma(math.abs(close-close[1]),14),0.00000001)','x0=1.0']
     for n,k in enumerate((1,3,5,10,14),1): lines.append(f'x{n}=math.max(-4,math.min(4,(close-close[{k}])/(a*math.sqrt({k}))))')
-    lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar','up=ok and p>=0.53','dn=ok and p<=0.47','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
+    lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar',f'up=ok and p>={threshold:.2f}',f'dn=ok and p<={1-threshold:.2f}','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
     (ROOT/'SNIPER_AI_EXPORT.pine').write_text('\n'.join(lines)+'\n')
 def worker():
     db=sqlite3.connect(DB);db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
@@ -75,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE</h2><p>EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');document.getElementById('s').textContent=JSON.stringify(await r.json(),null,2)}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE</h2><p>EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
