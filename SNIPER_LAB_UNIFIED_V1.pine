@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V6.0 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V6.0", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V6.1 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V6.1", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -1125,6 +1125,7 @@ if (patternPage or pfFixed) and finalM1 and barstate.isconfirmed and pmAge>=-pmT
 
 // V6: causal shadow evaluation, separate from legacy research.
 v6Page = infoPage == "ГЛАВНАЯ V6"
+v6Mode = input.string("Баланс демо","V6: допуск",options=["Баланс демо","Строгий"],group=G_MAIN)
 v6Min = input.int(40,"V6: минимум исходов модели",minval=20,maxval=200,group=G_MAIN)
 v6Window = input.int(600,"V6: память свечей",minval=200,maxval=1500,group=G_MAIN)
 v6Reg = regTrend ? 0 : regRange ? 1 : 2
@@ -1133,7 +1134,12 @@ var array<int> v6L = array.new_int(72,0)
 v6Votes = array.from(rawDecision,vMomentum,vPressure,vReversal,vExhaustion,vStructure,vLiquidity,vDisplacement,vEfficiency,vRegime,vMtf,vDistance)
 int v6Dir = 0
 int v6Model = -1
-float v6Best = 0.0
+float v6Best = -1.0
+float v6Observed = -1.0
+int v6ObservedModel = -1
+int v6ObservedN = 0
+float v6ObservedRate = na
+var int v6Covered = 0
 int v6N = 0
 float v6Rate = na
 int v6Quality = 0
@@ -1159,6 +1165,7 @@ if v6Page and finalM1 and barstate.isconfirmed
                 else if out<0
                     array.set(v6L,ix,math.max(0,array.get(v6L,ix)-1))
     if bar_index>=v6Window+expirationBars
+        v6Covered+=1
         for j=0 to 11
             for signIdx=0 to 1
                 ix=v6Reg*24+j*2+signIdx
@@ -1171,13 +1178,19 @@ if v6Page and finalM1 and barstate.isconfirmed
                 lower=n>0 ? (p+z*z/(2*n)-z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n) : 0.0
                 d=array.get(v6Votes,j)*(signIdx==0 ? 1 : -1)
                 edge=lower-finalBreakEven/100
-                if n>=v6Min and d!=0 and edge>v6Best
+                if n>=v6Min and edge>v6Observed
+                    v6Observed:=edge
+                    v6ObservedModel:=j*2+signIdx
+                    v6ObservedN:=n
+                    v6ObservedRate:=100*p
+                quality=edge>0 ? 3 : p>=finalBreakEven/100+0.05 and lower>=0.50 ? 2 : p>=finalBreakEven/100+0.02 ? 1 : 0
+                if n>=v6Min and d!=0 and quality>0 and (v6Mode!="Строгий" or quality==3) and edge>v6Best
                     v6Best:=edge
                     v6Dir:=d
                     v6Model:=j*2+signIdx
                     v6N:=n
                     v6Rate:=100*p
-                    v6Quality:=edge>=0.05 ? 3 : edge>=0.02 ? 2 : 1
+                    v6Quality:=quality
 var int v6LockedModel = -1
 var int v6LockedQuality = 0
 var int v6LockedN = 0
@@ -1313,17 +1326,18 @@ if barstate.islast
     if v6Page
         v6Names=array.from("CONSENSUS","MOM","PRESS","REV","EXH","STRUCT","LIQ","DISP","EFF","REG","MTF","DIST")
         active6=displayDecision!=0 and v6LockedModel>=0
-        modelText=active6 ? array.get(v6Names,int(math.floor(v6LockedModel/2)))+(v6LockedModel%2==1 ? " О" : " П") : "—"
+        shownModel=active6 ? v6LockedModel : v6ObservedModel
+        modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 6.0",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 6.1",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
-        f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Нет допуска",color.white)
+        f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
         f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","15 мод.",color.white)
-        f_module_cell(panel,4,"ПАМЯТЬ",active6 ? str.tostring(v6LockedRate,"#.0")+"%" : "—",active6 ? "N "+str.tostring(v6LockedN) : "",color.white)
+        f_module_cell(panel,4,"ПАМЯТЬ",active6 ? str.tostring(v6LockedRate,"#.0")+"%" : v6ObservedModel>=0 ? str.tostring(v6ObservedRate,"#.0")+"%" : "—",active6 ? "N "+str.tostring(v6LockedN) : "N "+str.tostring(v6ObservedN),color.white)
         f_module_cell(panel,5,"ПРОГНОЗЫ",str.tostring(wins+losses+draws),str.tostring(wins)+"/"+str.tostring(losses),color.white)
         f_module_cell(panel,6,"ТОЧНОСТЬ",wins+losses>0 ? str.tostring(100.0*wins/(wins+losses),"#.0")+"%" : "—","Безуб. "+str.tostring(finalBreakEven,"#.0")+"%",color.white)
-        f_module_cell(panel,7,"ИТОГ",str.tostring(net6,"#.0"),"Серия "+str.tostring(worstLossStreak),net6>0 ? color.lime : net6<0 ? color.red : color.silver)
-        f_module_cell(panel,8,"СТАТУС",not finalM1 ? "M1" : bar_index<v6Window+expirationBars ? "ОБУЧЕНИЕ" : active6 ? "ПРОГНОЗ" : "ОЖИДАНИЕ","Не проверен",color.orange)
+        f_module_cell(panel,7,"ИТОГ",str.tostring(net6,"#.0"),"Сер. "+str.tostring(worstLossStreak)+" · "+str.tostring(100.0*(wins+losses+draws)/math.max(1,v6Covered),"#.0")+"%",net6>0 ? color.lime : net6<0 ? color.red : color.silver)
+        f_module_cell(panel,8,"СТАТУС",not finalM1 ? "M1" : bar_index<v6Window+expirationBars ? "ОБУЧЕНИЕ" : active6 ? "ПРОГНОЗ" : "ОЖИДАНИЕ",active6 ? "ДЕМО" : v6ObservedModel<0 ? "Мало данных" : "Нет допуска",color.orange)
     if showInfo and infoPage == "Статистика"
         completed = wins + losses + draws
         winRate = wins + losses > 0 ? str.tostring(100.0 * wins / (wins + losses), "#.0") + "%" : "—"
