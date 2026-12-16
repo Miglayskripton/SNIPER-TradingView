@@ -10,7 +10,7 @@ def features(c,i):
     a=max(sum(abs(c[j]-c[j-1]) for j in range(i-13,i+1))/14,1e-8)
     return [1.0]+[max(-4,min(4,(c[i]-c[i-k])/(a*math.sqrt(k)))) for k in (1,3,5,10,14)]
 def predict(w,x): return sigmoid(sum(a*b for a,b in zip(w,x)))
-def download(db):
+def download(db,live=False):
     import websocket
     url='wss://api.derivws.com/trading/v1/options/ws/public'
     with LOCK: STATE.update(status='Подключение к публичному API Deriv')
@@ -25,7 +25,10 @@ def download(db):
     try:
         existing=db.execute('SELECT count(*),max(t) FROM candles').fetchone()
         end=int(time.time())//60*60-1
-        pages=20 if existing[0]<100000 else 1
+        pages=1 if live else 20
+        if not live and existing[0]>0:
+            oldest=db.execute('SELECT min(t) FROM candles').fetchone()[0]
+            end=oldest-1
         for page in range(pages):
             candles=request(dict(ticks_history='frxEURUSD',style='candles',granularity=60,count=5000,end=str(end)))
             rows=[(int(v['epoch']),float(v['close'])) for v in candles if int(v['epoch'])+60<=time.time()]
@@ -79,6 +82,7 @@ def train(db):
     (ROOT/'deriv_model.json').write_text(json.dumps(model))
     export(w,threshold)
     with LOCK: STATE.update(model,status='Готово: независимый исторический тест',progress=100,score=round(predict(w,features(c,n-1))*100,2))
+    return model
 def export(w,threshold):
     terms=' + '.join(f'({int(round(v*100000000))}/100000000)*x{k}' for k,v in enumerate(w))
     lines=['//@version=6','indicator("SNIPER AI MOBILE | EXPORT",overlay=true)','a=math.max(ta.sma(math.abs(close-close[1]),14),0.00000001)','x0=1.0']
@@ -86,17 +90,42 @@ def export(w,threshold):
     lines+=['z='+terms,'p=1/(1+math.exp(-math.max(-20,math.min(20,z))))','var int untilBar=0','ok=timeframe.isminutes and timeframe.multiplier==1 and time-time[14]==840000 and barstate.isconfirmed and bar_index>=untilBar',f'up=ok and p>={int(round(threshold*100))}/100',f'dn=ok and p<={int(round((1-threshold)*100))}/100','untilBar := (up or dn) ? bar_index+3 : untilBar','plotshape(up,style=shape.triangleup,location=location.belowbar,color=color.lime,size=size.tiny)','plotshape(dn,style=shape.triangledown,location=location.abovebar,color=color.red,size=size.tiny)']
     (ROOT/'SNIPER_AI_EXPORT.pine').write_text('\n'.join(lines)+'\n')
 def worker():
-    db=sqlite3.connect(DB);db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
+    db=sqlite3.connect(DB)
+    db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS live_predictions(t INTEGER PRIMARY KEY,price REAL,score REAL,direction INTEGER,outcome INTEGER)')
+    db.execute('CREATE TABLE IF NOT EXISTS generations(t INTEGER PRIMARY KEY,model TEXT)')
+    db.commit()
+    model=None
     try:
-        try:
-            download(db)
+        try: download(db)
         except Exception as e:
             with LOCK: STATE['feed_error']=str(e)
-            if db.execute('SELECT count(*) FROM candles').fetchone()[0]<200: raise
-        train(db)
+        model=train(db)
+        db.execute('INSERT OR REPLACE INTO generations VALUES (?,?)',(int(time.time()),json.dumps(model)));db.commit()
     except Exception as e:
-        with LOCK: STATE.update(status='Ошибка Deriv: '+str(e))
-    finally: db.close()
+        with LOCK: STATE.update(status='Ошибка запуска: '+str(e))
+    while True:
+        try:
+            download(db,live=True)
+            if model is None: model=train(db)
+            rows=db.execute('SELECT t,c FROM candles ORDER BY t DESC LIMIT 18').fetchall()[::-1]
+            latest=rows[-1][0]
+            for t,price,direction in db.execute('SELECT t,price,direction FROM live_predictions WHERE outcome IS NULL AND t+180<=?',(latest,)).fetchall():
+                target=db.execute('SELECT c FROM candles WHERE t=?',(t+180,)).fetchone()
+                outcome=2 if target is None else (1 if direction*(target[0]-price)>0 else -1 if direction*(target[0]-price)<0 else 0)
+                db.execute('UPDATE live_predictions SET outcome=? WHERE t=?',(outcome,t))
+            if len(rows)>=15 and rows[-1][0]-rows[-15][0]==840 and time.time()-latest<150:
+                x=features([v[1] for v in rows],len(rows)-1)
+                p=predict(model['weights'],x)
+                prev=db.execute('SELECT max(t) FROM live_predictions').fetchone()[0]
+                if (prev is None or latest-prev>=180) and abs(p-.5)>=model['threshold']-.5:
+                    db.execute('INSERT OR IGNORE INTO live_predictions VALUES (?,?,?,?,NULL)',(latest,rows[-1][1],p,1 if p>.5 else -1))
+            db.commit()
+            counts=dict(db.execute('SELECT outcome,count(*) FROM live_predictions GROUP BY outcome').fetchall())
+            with LOCK: STATE.update(status='Онлайн: сбор и проверка прогнозов',progress=100,live_wins=counts.get(1,0),live_losses=counts.get(-1,0),live_draws=counts.get(0,0),live_pending=counts.get(None,0),candles=db.execute('SELECT count(*) FROM candles').fetchone()[0],feed_error='')
+        except Exception as e:
+            with LOCK: STATE.update(status='Ожидание данных',feed_error=str(e))
+        time.sleep(60)
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/export':
@@ -107,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V3.2</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V4.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
