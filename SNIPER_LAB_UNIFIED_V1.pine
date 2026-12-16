@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1"], group=G_INFO)
+infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -32,6 +32,9 @@ researchRegime = input.string("Все", "Состояние рынка", options
 
 labMinTrain = input.int(50, "Лаборатория: минимум прогнозов обучения", minval=10, maxval=1000, group=G_RESEARCH)
 labMinTest = input.int(20, "Лаборатория: минимум прогнозов проверки", minval=5, maxval=1000, group=G_RESEARCH)
+
+stableHorizon = input.int(1, "Устойчивость: экспирация (0 = все)", minval=0, maxval=5, group=G_RESEARCH)
+stableBlock = input.int(400, "Устойчивость: свечей на участок", minval=100, maxval=2000, group=G_RESEARCH)
 
 const string G_MTF = "03. МУЛЬТИТАЙМФРЕЙМ"
 tf1 = input.timeframe("5", "Таймфрейм 1", group=G_MTF)
@@ -434,6 +437,31 @@ if barstate.isconfirmed and researchInWindow
                                         else
                                             array.set(labVL, idx, array.get(labVL, idx) + 1)
 
+// V3.5: пять проверочных блоков и пять более старых блоков отбора.
+// Рейтинг строится только по старым блокам, проверка не влияет на отбор.
+var array<int> robustW = array.new_int(2200, 0)
+var array<int> robustL = array.new_int(2200, 0)
+var array<int> robustCoverage = array.new_int(10, 0)
+robustPage = infoPage == "Устойчивость"
+robustAge = researchAge - researchOffset
+if robustPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableBlock * 10
+    block = int(math.floor(robustAge / stableBlock))
+    array.set(robustCoverage, block, array.get(robustCoverage, block) + 1)
+    for h = 1 to 5
+        if bar_index >= h and robustAge % stableBlock + h < stableBlock and time_close - time_close[h] == int(timeframe.in_seconds() * 1000) * h
+            votes = array.from(vMomentum[h], vPressure[h], vReversal[h], vExhaustion[h], vStructure[h], vLiquidity[h], vDisplacement[h], vEfficiency[h], vRegime[h], vMtf[h], vDistance[h])
+            market = regTrend[h] ? 1 : regRange[h] ? 2 : 3
+            for m = 0 to 10
+                outcome = array.get(votes, m) * (close - close[h])
+                if outcome != 0
+                    for g = 0 to 3
+                        if g == 0 or g == market
+                            idx = block * 220 + m * 20 + (h - 1) * 4 + g
+                            if outcome > 0
+                                array.set(robustW, idx, array.get(robustW, idx) + 1)
+                            else
+                                array.set(robustL, idx, array.get(robustL, idx) + 1)
+
 var int pendingDecision = 0
 var int pendingCount = 0
 var int stableDecision = 0
@@ -642,7 +670,69 @@ if barstate.islast
                 table.cell(panel, 2, rank + 4, (vn >= labMinTest ? str.tostring(vr, "#.0") : "мало") + "/" + str.tostring(vn), text_color=vn < labMinTest ? color.silver : vr > 50 ? color.lime : color.red, text_size=infoTextSize)
             else
                 table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
-    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage
+    if showInfo and robustPage
+        table.cell(panel, 0, 3, "МОДЕЛЬ · " + str.tostring(array.sum(robustCoverage)) + "/" + str.tostring(stableBlock * 10), text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 1, 3, "СР/МИН/МАКС", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 2, 3, "N · УСПЕХ", text_color=color.white, text_size=infoTextSize)
+        scores = array.new_float(440, -1.0)
+        for k = 0 to 439
+            idx = int(math.floor(k / 2))
+            h = int(math.floor((idx % 20) / 4)) + 1
+            if stableHorizon == 0 or h == stableHorizon
+                float lowScore = 1.0
+                int totalTrain = 0
+                bool eligible = true
+                for b = 5 to 9
+                    w = array.get(robustW, b * 220 + idx)
+                    l = array.get(robustL, b * 220 + idx)
+                    n = w + l
+                    totalTrain += n
+                    if n < labMinTest or array.get(robustCoverage, b) != stableBlock
+                        eligible := false
+                    else
+                        p = (k % 2 == 0 ? w : l) / float(n)
+                        z = 1.96
+                        bound = (p + z*z/(2*n) - z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                        lowScore := math.min(lowScore, bound)
+                if eligible and totalTrain >= labMinTrain
+                    array.set(scores, k, lowScore)
+        for rank = 0 to 4
+            bestScore = array.max(scores)
+            if bestScore >= 0
+                best = array.indexof(scores, bestScore)
+                idx = int(math.floor(best / 2))
+                m = int(math.floor(idx / 20))
+                h = int(math.floor((idx % 20) / 4)) + 1
+                g = idx % 4
+                reverse = best % 2 == 1
+                // Один представитель модуля и горизонта: исключаем повторные режимы.
+                for j = 0 to 7
+                    array.set(scores, (m * 20 + (h - 1) * 4) * 2 + j, -1.0)
+                float sumRate = 0.0
+                float minRate = 100.0
+                float maxRate = 0.0
+                int totalN = 0
+                int valid = 0
+                int passed = 0
+                for b = 0 to 4
+                    w = array.get(robustW, b * 220 + idx)
+                    l = array.get(robustL, b * 220 + idx)
+                    n = w + l
+                    totalN += n
+                    if n >= labMinTest and array.get(robustCoverage, b) >= stableBlock - (b == 0 ? 1 : 0)
+                        rate = 100.0 * (reverse ? l : w) / n
+                        valid += 1
+                        sumRate += rate
+                        minRate := math.min(minRate, rate)
+                        maxRate := math.max(maxRate, rate)
+                        passed += rate > 50 ? 1 : 0
+                regimeLabel = g == 0 ? "Все" : g == 1 ? "Тр" : g == 2 ? "Бок" : "Пр"
+                table.cell(panel, 0, rank + 4, array.get(moduleNames, m) + " " + str.tostring(h) + (reverse ? " О " : " П ") + regimeLabel, text_color=color.white, text_size=infoTextSize)
+                table.cell(panel, 1, rank + 4, valid == 5 ? str.tostring(sumRate / 5, "#.0") + "/" + str.tostring(minRate, "#.0") + "/" + str.tostring(maxRate, "#.0") : "Мало " + str.tostring(valid) + "/5", text_color=valid == 5 and minRate > 50 ? color.lime : color.silver, text_size=infoTextSize)
+                table.cell(panel, 2, rank + 4, str.tostring(totalN) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
+            else
+                table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
+    if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 3, "СОСТОЯНИЕ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, showInfoPurpose ? "НАЗНАЧЕНИЕ" : "", text_color=color.white, text_size=infoTextSize)
