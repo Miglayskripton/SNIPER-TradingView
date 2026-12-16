@@ -12,31 +12,22 @@ def features(c,i):
 def predict(w,x): return sigmoid(sum(a*b for a,b in zip(w,x)))
 def download(db):
     import websocket
-    ws=None
-    errors=[]
-    for attempt in range(2):
-        for host in ('ws.derivws.com','ws.binaryws.com','ws.deriv.com'):
-            try:
-                with LOCK: STATE.update(status='Подключение: '+host)
-                ws=websocket.create_connection('wss://'+host+'/websockets/v3?app_id=1089',timeout=15,suppress_origin=True)
-                break
-            except Exception as e:
-                errors.append(host+': '+str(getattr(e,'status_code',None) or type(e).__name__))
-        if ws is not None: break
-        time.sleep(3)
-    if ws is None: raise RuntimeError('; '.join(errors))
+    url='wss://api.derivws.com/trading/v1/options/ws/public'
+    with LOCK: STATE.update(status='Подключение к публичному API Deriv')
+    ws=websocket.create_connection(url,timeout=30)
     def request(payload):
         ws.send(json.dumps(payload))
         while True:
             data=json.loads(ws.recv())
-            if 'error' in data: raise RuntimeError(data['error']['message'])
+            if 'error' in data: raise RuntimeError(str(data['error']))
+            if 'errors' in data: raise RuntimeError(str(data['errors']))
             if data.get('msg_type')=='candles': return data['candles']
     try:
         existing=db.execute('SELECT count(*),max(t) FROM candles').fetchone()
         end=int(time.time())//60*60-1
         pages=20 if existing[0]<100000 else 1
         for page in range(pages):
-            candles=request(dict(ticks_history='frxEURUSD',style='candles',granularity=60,count=5000,end=end))
+            candles=request(dict(ticks_history='frxEURUSD',style='candles',granularity=60,count=5000,end=str(end)))
             rows=[(int(v['epoch']),float(v['close'])) for v in candles if int(v['epoch'])+60<=time.time()]
             if not rows: break
             ingest(db,rows)
@@ -116,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V3.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V3.2</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
