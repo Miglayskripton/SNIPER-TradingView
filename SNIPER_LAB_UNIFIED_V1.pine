@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V4.3 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.3", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.4 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.4", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("FINAL 4.3", "Страница меню", options=["FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("FINAL 4.4", "Страница меню", options=["FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -705,7 +705,8 @@ if microPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableB
 
 // V4.2 experimental M1 engine. No broker execution.
 // Context modules VOLT, COMPRESSION, ANOMALY and CONSENSUS are not independent directional votes.
-finalResearch = infoPage == "FINAL 4.3"
+f44Page = infoPage == "FINAL 4.4"
+finalResearch = infoPage == "FINAL 4.3" or f44Page
 finalPage = infoPage == "FINAL TEST" or finalResearch
 finalPayout = input.float(80.0,"FINAL: выплата (%)",minval=1,maxval=100,group=G_RESEARCH)
 finalStart = input.time(0,"FINAL: начало нового теста (0 = история)",group=G_RESEARCH)
@@ -833,6 +834,33 @@ if finalResearch and finalM1 and barstate.isconfirmed and f43Age>=0 and f43Age<2
                             array.set(f43L,idx,array.get(f43L,idx)+1)
                         else
                             array.set(f43D,idx,array.get(f43D,idx)+1)
+
+// V4.4 pooled tiers, independent nonoverlapping forecasts per configuration.
+f44Relax = input.bool(false,"4.4: расширенный фильтр (эксперимент)",group=G_RESEARCH)
+f44Candidate = f44Relax ? (finalEvidence>=3 and finalQuality>=1 ? (finalEstimate>0 ? 1 : -1) : 0) : finalCandidate
+var array<int> f44W = array.new_int(40,0)
+var array<int> f44L = array.new_int(40,0)
+var array<int> f44D = array.new_int(40,0)
+var array<int> f44Last = array.new_int(20,-100)
+if f44Page and finalM1 and barstate.isconfirmed and f43Age>=0 and f43Age<2*f43Depth
+    split = f43Age>=f43Depth ? 0 : 1
+    for h = 1 to 5
+        if bar_index>=h and f43Age+h<(split==0 ? 2*f43Depth : f43Depth) and time_close-time_close[h]==60000*h and time_close[h]>=finalStart
+            d = f44Candidate[h]
+            if not na(d) and d!=0
+                for rev = 0 to 1
+                    actual = rev==0 ? d : -d
+                    k = (h-1)*4+rev*2+(actual==1 ? 0 : 1)
+                    if bar_index-h>=array.get(f44Last,k)
+                        array.set(f44Last,k,bar_index)
+                        idx = split*20+k
+                        outcome = actual*(close-close[h])
+                        if outcome>0
+                            array.set(f44W,idx,array.get(f44W,idx)+1)
+                        else if outcome<0
+                            array.set(f44L,idx,array.get(f44L,idx)+1)
+                        else
+                            array.set(f44D,idx,array.get(f44D,idx)+1)
 
 var int pendingDecision = 0
 var int pendingCount = 0
@@ -1409,7 +1437,48 @@ if barstate.islast
         table.cell(panel,0,8,"НЕ ПРОВЕРЕНО",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,1,8,str.tostring(finalBars)+" св.",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,2,8,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
-    if finalResearch
+    if f44Page
+        table.cell(panel,0,0,"FINAL 4.4",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,0,f44Relax ? "РАСШ. ТЕСТ" : "БАЗА",text_color=color.orange,text_size=infoTextSize)
+        table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
+        table.cell(panel,0,1,"ОБУЧ / ПРОВ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,1,str.tostring(array.get(f43Cov,0))+"/"+str.tostring(array.get(f43Cov,1)),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,1,str.tostring(f43Depth),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,2,"БЕЗУБ.",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,2,str.tostring(finalBreakEven,"#.0")+"%",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,2,"20 мод.",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,3,"МИН/РЕЖ/НАП",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,3,"ОБУЧ/ПРОВ · N",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,3,"ИТОГ · ЧАСТ",text_color=color.white,text_size=infoTextSize)
+        ranks44 = array.new_float(20,-1.0)
+        for k = 0 to 19
+            w = array.get(f44W,k)
+            l = array.get(f44L,k)
+            n = w+l
+            if n>=f43Min and array.get(f43Cov,0)==f43Depth
+                p = w/float(n)
+                z = 1.96
+                bound = (p+z*z/(2*n)-z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                array.set(ranks44,k,bound)
+        for rr = 0 to 4
+            best = array.max(ranks44)
+            if best>=0
+                k = array.indexof(ranks44,best)
+                array.set(ranks44,k,-1.0)
+                h = int(math.floor(k/4))+1
+                tw = array.get(f44W,k)
+                tl = array.get(f44L,k)
+                w = array.get(f44W,k+20)
+                l = array.get(f44L,k+20)
+                n = w+l
+                net = w*finalPayout/100-l
+                freq = 100.0*(n+array.get(f44D,k+20))/math.max(1,array.get(f43Cov,1))
+                table.cell(panel,0,rr+4,str.tostring(h)+(k%4>=2 ? " О " : " П ")+(k%2==0 ? "В" : "Н"),text_color=color.white,text_size=infoTextSize)
+                table.cell(panel,1,rr+4,str.tostring(100.0*tw/(tw+tl),"#.0")+"/"+(n>0 ? str.tostring(100.0*w/n,"#.0") : "—")+" · "+str.tostring(n),text_color=color.white,text_size=infoTextSize)
+                table.cell(panel,2,rr+4,str.tostring(net,"#.0")+" · "+str.tostring(freq,"#.0")+"%",text_color=n<f43Min ? color.silver : net>0 ? color.lime : color.red,text_size=infoTextSize)
+            else
+                table.cell(panel,0,rr+4,"Мало данных",text_color=color.silver,text_size=infoTextSize)
+    if finalResearch and not f44Page
         table.cell(panel,0,0,"FINAL 4.3",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,"ИССЛЕДОВАНИЕ",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
