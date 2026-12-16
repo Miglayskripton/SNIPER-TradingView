@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество"], group=G_INFO)
+infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -35,6 +35,13 @@ labMinTest = input.int(20, "Лаборатория: минимум прогно�
 
 stableHorizon = input.int(1, "Устойчивость: экспирация (0 = все)", minval=0, maxval=5, group=G_RESEARCH)
 stableBlock = input.int(400, "Устойчивость: свечей на участок", minval=100, maxval=2000, group=G_RESEARCH)
+
+qualityFilter = input.string("Все", "Фильтры: тип", options=["Все", "Сила", "Ускор", "Замед", "Вол+", "Вол-", "Сила+У", "Сила+В"], group=G_RESEARCH)
+qualityStrength = input.float(0.6, "Фильтры: сила движения", minval=0.1, maxval=3.0, step=0.1, group=G_RESEARCH)
+qualityAcceleration = input.float(1.25, "Фильтры: ускорение", minval=1.05, maxval=3.0, step=0.05, group=G_RESEARCH)
+qualityDeceleration = input.float(0.75, "Фильтры: замедление", minval=0.1, maxval=0.95, step=0.05, group=G_RESEARCH)
+qualityHighVol = input.float(1.25, "Фильтры: высокая волатильность", minval=1.0, maxval=3.0, step=0.05, group=G_RESEARCH)
+qualityLowVol = input.float(0.8, "Фильтры: низкая волатильность", minval=0.1, maxval=1.0, step=0.05, group=G_RESEARCH)
 
 const string G_MTF = "03. МУЛЬТИТАЙМФРЕЙМ"
 tf1 = input.timeframe("5", "Таймфрейм 1", group=G_MTF)
@@ -500,7 +507,8 @@ if pairPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableBl
 
 // V3.7: fixed causal context filters, evaluated at forecast entry.
 // 11 modules * 5 horizons * 8 filters * 2 directions = 880 candidates.
-qualityPage = infoPage == "Качество"
+qualityFiltersOnly = infoPage == "Фильтры"
+qualityPage = infoPage == "Качество" or qualityFiltersOnly
 qualityMove = math.abs(close - close[3]) / math.max(nz(rangeBase, span) * 3.0, syminfo.mintick)
 qualityPrior = math.abs(close[3] - close[6]) / math.max(nz(rangeBase[3], span) * 3.0, syminfo.mintick)
 var array<int> qualityW = array.new_int(4400, 0)
@@ -513,11 +521,11 @@ if qualityPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stabl
     for h = 1 to 5
         if (stableHorizon == 0 or h == stableHorizon) and bar_index >= h + 6 and robustAge % stableBlock + h < stableBlock and time_close - time_close[h] == int(timeframe.in_seconds() * 1000) * h and not na(rangeBase[h+3])
             votes = array.from(vMomentum[h], vPressure[h], vReversal[h], vExhaustion[h], vStructure[h], vLiquidity[h], vDisplacement[h], vEfficiency[h], vRegime[h], vMtf[h], vDistance[h])
-            strong = qualityMove[h] >= 0.6
-            accel = qualityMove[h] >= qualityPrior[h] * 1.25 and qualityMove[h] >= 0.2
-            decel = qualityMove[h] <= qualityPrior[h] * 0.75 and qualityPrior[h] >= 0.2
-            highVol = voltRatio[h] >= 1.25
-            lowVol = voltRatio[h] <= 0.8
+            strong = qualityMove[h] >= qualityStrength
+            accel = qualityMove[h] >= qualityPrior[h] * qualityAcceleration and qualityMove[h] >= 0.2
+            decel = qualityMove[h] <= qualityPrior[h] * qualityDeceleration and qualityPrior[h] >= 0.2
+            highVol = voltRatio[h] >= qualityHighVol
+            lowVol = voltRatio[h] <= qualityLowVol
             filters = array.from(true, strong, accel, decel, highVol, lowVol, strong and accel, strong and highVol)
             for m = 0 to 10
                 outcome = array.get(votes, m) * (close - close[h])
@@ -867,13 +875,15 @@ if barstate.islast
                 table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
     if showInfo and qualityPage
         table.cell(panel, 0, 3, "КАЧ " + str.tostring(array.sum(qualityCoverage)) + "/" + str.tostring(stableBlock * 10), text_color=color.white, text_size=infoTextSize)
-        table.cell(panel, 1, 3, "СР/МИН · БАЗА", text_color=color.white, text_size=infoTextSize)
-        table.cell(panel, 2, 3, "N/БАЗА · УСП", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 1, 3, qualityFiltersOnly ? "СР/МИН · Δ" : "СР/МИН · БАЗА", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 2, 3, qualityFiltersOnly ? "N · ДОЛЯ · УСП" : "N/БАЗА · УСП", text_color=color.white, text_size=infoTextSize)
         scores = array.new_float(880, -1.0)
         for k = 0 to 879
             idx = int(math.floor(k / 2))
             h = int(math.floor((idx % 40) / 8)) + 1
-            if stableHorizon == 0 or h == stableHorizon
+            f = idx % 8
+            filterEligible = qualityFiltersOnly ? f > 0 and (qualityFilter == "Все" or array.get(qualityNames, f) == qualityFilter) : f == 0
+            if filterEligible and (stableHorizon == 0 or h == stableHorizon)
                 float lowScore = 1.0
                 int totalTrain = 0
                 bool eligible = true
@@ -927,8 +937,11 @@ if barstate.islast
                         passed += rate > 50 ? 1 : 0
                 name = str.substring(array.get(moduleNames, m), 0, 3) + " " + str.tostring(h) + (reverse ? " О " : " П ") + array.get(qualityNames, f)
                 table.cell(panel, 0, rank + 4, name, text_color=color.white, text_size=infoTextSize)
-                table.cell(panel, 1, rank + 4, valid == 5 ? str.tostring(sumRate / 5, "#.0") + "/" + str.tostring(minRate, "#.0") + " · " + str.tostring(sumBase / 5, "#.0") : "Мало " + str.tostring(valid) + "/5", text_color=valid == 5 and minRate > 50 ? color.lime : color.silver, text_size=infoTextSize)
-                table.cell(panel, 2, rank + 4, str.tostring(totalN) + "/" + str.tostring(totalBase) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
+                delta = (sumRate - sumBase) / 5
+                deltaText = (delta > 0 ? "+" : "") + str.tostring(delta, "#.0")
+                retention = totalBase > 0 ? str.tostring(100.0 * totalN / totalBase, "#") + "%" : "—"
+                table.cell(panel, 1, rank + 4, valid == 5 ? str.tostring(sumRate / 5, "#.0") + "/" + str.tostring(minRate, "#.0") + " · " + (qualityFiltersOnly ? deltaText : str.tostring(sumBase / 5, "#.0")) : "Мало " + str.tostring(valid) + "/5", text_color=valid == 5 and minRate > 50 ? color.lime : color.silver, text_size=infoTextSize)
+                table.cell(panel, 2, rank + 4, str.tostring(totalN) + (qualityFiltersOnly ? " · " + retention : "/" + str.tostring(totalBase)) + " · " + str.tostring(passed) + "/5", text_color=color.white, text_size=infoTextSize)
             else
                 table.cell(panel, 0, rank + 4, "Мало данных", text_color=color.silver, text_size=infoTextSize)
     if showInfo and infoPage != "Статистика" and not efficiencyPage and infoPage != "Исследование" and not labPage and not robustPage and not pairPage and not qualityPage
