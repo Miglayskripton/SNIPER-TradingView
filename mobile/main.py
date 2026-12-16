@@ -94,36 +94,65 @@ def worker():
     db.execute('CREATE TABLE IF NOT EXISTS candles(t INTEGER PRIMARY KEY,c REAL NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS live_predictions(t INTEGER PRIMARY KEY,price REAL,score REAL,direction INTEGER,outcome INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS generations(t INTEGER PRIMARY KEY,model TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS evolution(id INTEGER PRIMARY KEY, data TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS trials(t INTEGER PRIMARY KEY,price REAL,x TEXT,p REAL,q REAL,g INTEGER,outcome INTEGER)')
     db.commit()
-    model=None
-    try:
-        try: download(db)
-        except Exception as e:
-            with LOCK: STATE['feed_error']=str(e)
-        model=train(db)
-        db.execute('INSERT OR REPLACE INTO generations VALUES (?,?)',(int(time.time()),json.dumps(model)));db.commit()
-    except Exception as e:
-        with LOCK: STATE.update(status='Ошибка запуска: '+str(e))
+    saved=db.execute('SELECT data FROM evolution WHERE id=1').fetchone()
+    ev=json.loads(saved[0]) if saved else None
+    def save():
+        db.execute('INSERT OR REPLACE INTO evolution VALUES (1,?)',(json.dumps(ev),));db.commit()
     while True:
         try:
+            if ev is None:
+                try: download(db)
+                except Exception as e:
+                    with LOCK: STATE['feed_error']=str(e)
+                model=train(db)
+                ev=dict(model=model,candidate=model['weights'][:],generation=1,learned=0,n=0,base_error=0.,candidate_error=0.,base_net=0.,candidate_net=0.,base_trades=0,candidate_trades=0)
+                save()
+            model=ev['model']
             download(db,live=True)
-            if model is None: model=train(db)
             rows=db.execute('SELECT t,c FROM candles ORDER BY t DESC LIMIT 18').fetchall()[::-1]
             latest=rows[-1][0]
+            for t,price,xs,p,q,g in db.execute('SELECT t,price,x,p,q,g FROM trials WHERE outcome IS NULL AND t+180<=? ORDER BY t',(latest,)).fetchall():
+                target=db.execute('SELECT c FROM candles WHERE t=?',(t+180,)).fetchone()
+                outcome=2 if target is None else 1 if target[0]>price else -1 if target[0]<price else 0
+                db.execute('UPDATE trials SET outcome=? WHERE t=?',(outcome,t))
+                if outcome not in (-1,1) or g!=ev['generation']: continue
+                y=float(outcome==1); x=json.loads(xs)
+                ev['n']+=1
+                ev['base_error']+=(p-y)**2;ev['candidate_error']+=(q-y)**2
+                for name,prob in [('base',p),('candidate',q)]:
+                    if abs(prob-.5)>=model['threshold']-.5:
+                        ev[name+'_trades']+=1
+                        ev[name+'_net']+=.8 if (prob>.5)==bool(y) else -1
+                w=ev['candidate']; pred=predict(w,x)
+                ev['candidate']=[max(-3,min(3,v+.01*((y-pred)*f-.002*v))) for v,f in zip(w,x)]
+                ev['learned']+=1
+            if ev['n']>=300 and ev['candidate_trades']>=50 and ev['candidate_error']<.98*ev['base_error'] and ev['candidate_net']>max(0,ev['base_net']):
+                model=dict(model,weights=ev['candidate'][:])
+                ev['model']=model;ev['generation']+=1
+                db.execute('INSERT OR REPLACE INTO generations VALUES (?,?)',(int(time.time()),json.dumps(model)))
+                for key in ('n','base_error','candidate_error','base_net','candidate_net','base_trades','candidate_trades'): ev[key]=0
             for t,price,direction in db.execute('SELECT t,price,direction FROM live_predictions WHERE outcome IS NULL AND t+180<=?',(latest,)).fetchall():
                 target=db.execute('SELECT c FROM candles WHERE t=?',(t+180,)).fetchone()
                 outcome=2 if target is None else (1 if direction*(target[0]-price)>0 else -1 if direction*(target[0]-price)<0 else 0)
                 db.execute('UPDATE live_predictions SET outcome=? WHERE t=?',(outcome,t))
-            if len(rows)>=15 and rows[-1][0]-rows[-15][0]==840 and time.time()-latest<150:
+            if len(rows)>=15 and rows[-1][0]-rows[-15][0]==840 and 60<=time.time()-latest<150:
                 x=features([v[1] for v in rows],len(rows)-1)
-                p=predict(model['weights'],x)
+                p=predict(model['weights'],x);q=predict(ev['candidate'],x)
+                db.execute('INSERT OR IGNORE INTO trials VALUES (?,?,?,?,?,?,NULL)',(latest,rows[-1][1],json.dumps(x),p,q,ev['generation']))
                 prev=db.execute('SELECT max(t) FROM live_predictions').fetchone()[0]
                 if (prev is None or latest-prev>=180) and abs(p-.5)>=model['threshold']-.5:
                     db.execute('INSERT OR IGNORE INTO live_predictions VALUES (?,?,?,?,NULL)',(latest,rows[-1][1],p,1 if p>.5 else -1))
-            db.commit()
+            save()
+            export(model['weights'],model['threshold'])
             counts=dict(db.execute('SELECT outcome,count(*) FROM live_predictions GROUP BY outcome').fetchall())
-            with LOCK: STATE.update(status='Онлайн: сбор и проверка прогнозов',progress=100,live_wins=counts.get(1,0),live_losses=counts.get(-1,0),live_draws=counts.get(0,0),live_pending=counts.get(None,0),candles=db.execute('SELECT count(*) FROM candles').fetchone()[0],feed_error='')
+            with LOCK: STATE.update(model,status='Онлайн: самообучение кандидата',progress=100,live_wins=counts.get(1,0),live_losses=counts.get(-1,0),live_draws=counts.get(0,0),live_pending=counts.get(None,0),candles=db.execute('SELECT count(*) FROM candles').fetchone()[0],feed_error='',generation=ev['generation'],online_learned=ev['learned'],trial_count=ev['n'],candidate_net=round(ev['candidate_net'],2),base_net=round(ev['base_net'],2))
         except Exception as e:
+            db.rollback()
+            saved=db.execute('SELECT data FROM evolution WHERE id=1').fetchone()
+            ev=json.loads(saved[0]) if saved else None
             with LOCK: STATE.update(status='Ожидание данных',feed_error=str(e))
         time.sleep(60)
 class Handler(BaseHTTPRequestHandler):
@@ -136,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: body=json.dumps(STATE,ensure_ascii=False).encode()
             typ='application/json'
         else:
-            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V4.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
+            body="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>body{background:#10141c;color:#eee;font:16px sans-serif;padding:16px}a{color:#7dd3fc}pre{white-space:pre-wrap}</style><h2>SNIPER AI MOBILE V5.0</h2><p>Deriv EURUSD · M1 · 3 минуты · ДЕМО</p><pre id=s></pre><a href=/export>Код для Goldwick</a><script>async function tick(){let r=await fetch('/status');let d=await r.json();let n=(d.wins||0)+(d.losses||0);document.getElementById('s').textContent=[d.status,'Прогресс: '+d.progress+'%','Свечей: '+(d.candles||0),'Обучающих примеров: '+(d.learned||0),'Модель: '+(d.model||0)+' / 5','Победы: '+(d.wins||0),'Поражения: '+(d.losses||0),'Ничьи: '+(d.draws||0),'Точность: '+(n? (100*d.wins/n).toFixed(2):'—')+'%','Демо итог: '+(d.net??'—'),'Порог: '+(d.threshold??'—'),'Неизменные свечи: '+(d.flat_candles??'—'),'ОНЛАЙН: '+(d.live_wins||0)+' / '+(d.live_losses||0)+' / '+(d.live_draws||0),'Ожидают: '+(d.live_pending||0),'Поколение: '+(d.generation||1),'Онлайн обучение: '+(d.online_learned||0),'Сравнение: '+(d.trial_count||0)+' / 300','Кандидат / база: '+(d.candidate_net??0)+' / '+(d.base_net??0),d.feed_error||''].join(String.fromCharCode(10))}tick();setInterval(tick,2000)</script>""".encode();typ='text/html'
         self.send_response(200);self.send_header('Content-Type',typ+'; charset=utf-8');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
