@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.0 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.0", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("1–5", "Страница меню", options=["1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация", "Оптимизатор"], group=G_INFO)
+infoPage = input.string("Оптимизатор", "Страница меню", options=["Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
