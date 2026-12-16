@@ -19,7 +19,7 @@ showSignals = input.bool(false, "Показывать стрелки на гра
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("PATTERN FORWARD", "Страница меню", options=["PATTERN FORWARD", "PATTERN MEMORY", "DNA HYBRID", "DNA ADAPTIVE", "MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("RAPID LAB", "Страница меню", options=["RAPID LAB", "PATTERN FORWARD", "PATTERN MEMORY", "DNA HYBRID", "DNA ADAPTIVE", "MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -710,8 +710,10 @@ dnaHybrid = infoPage == "DNA HYBRID"
 dnaAdaptive = infoPage == "DNA ADAPTIVE" or dnaHybrid
 dnaPage = infoPage == "MARKET DNA"
 patternForward = infoPage == "PATTERN FORWARD"
+rapidPage = infoPage == "RAPID LAB"
+pfFixed = patternForward or rapidPage
 patternPage = infoPage == "PATTERN MEMORY"
-finalResearch = patternForward or patternPage or infoPage == "FINAL 4.3" or f44Page or dnaPage or dnaAdaptive
+finalResearch = pfFixed or patternPage or infoPage == "FINAL 4.3" or f44Page or dnaPage or dnaAdaptive
 finalPage = infoPage == "FINAL TEST" or finalResearch
 finalPayout = input.float(80.0,"FINAL: выплата (%)",minval=1,maxval=100,group=G_RESEARCH)
 finalStart = input.time(0,"FINAL: начало нового теста (0 = история)",group=G_RESEARCH)
@@ -1058,7 +1060,7 @@ var array<int> pfModels = array.from(24,6,35,11,1)
 var array<int> pfSigns = array.from(1,-1,-1,-1,-1)
 var array<int> pfStreak = array.new_int(55,0)
 var array<int> pfWorst = array.new_int(55,0)
-if (patternPage or patternForward) and finalM1 and barstate.isconfirmed and pmAge>=-pmTotalTest and pmAge<pmTrainDepth+pmTotalTest and (patternForward ? (pmAge>=pmTotalTest or pmAge<0) : pmAge>=0)
+if (patternPage or pfFixed) and finalM1 and barstate.isconfirmed and pmAge>=-pmTotalTest and pmAge<pmTrainDepth+pmTotalTest and (patternForward ? (pmAge>=pmTotalTest or pmAge<0) : pmAge>=0)
     if pmAge>=pmTotalTest
         pmTrain+=1
         if bar_index>=17 and pmAge+17<pmTrainDepth+pmTotalTest and pmAge%20==0 and time_close-time_close[17]==60000*17 and not na(pmMove[17]) and not na(pmVol[5])
@@ -1081,7 +1083,7 @@ if (patternPage or patternForward) and finalM1 and barstate.isconfirmed and pmAg
                     if bar_index==entry+h and time_close-array.get(pmTime,model)==60000*h
                         idx=model*5+fold
                         outcome=array.get(pmDir,model)*(close-array.get(pmPrice,model))
-                        if patternForward
+                        if pfFixed
                             selected=array.indexof(pfModels,model)
                             if selected>=0
                                 signedOutcome=outcome*array.get(pfSigns,selected)
@@ -1095,7 +1097,7 @@ if (patternPage or patternForward) and finalM1 and barstate.isconfirmed and pmAg
                         else
                             array.set(pmD,idx,array.get(pmD,idx)+1)
                     array.set(pmEntry,model,-1)
-            if (not patternForward or m==0 or m==1 or m==2 or m==4 or m==7) and remaining>=1 and pmTrain==pmTrainDepth and count>=pmK and bar_index>=len and not na(pmMove[len-1]) and not na(pmVol) and time_close-time_close[len-1]==60000*(len-1)
+            if (not pfFixed or m==0 or m==1 or m==2 or m==4 or m==7) and remaining>=1 and pmTrain==pmTrainDepth and count>=pmK and bar_index>=len and not na(pmMove[len-1]) and not na(pmVol) and time_close-time_close[len-1]==60000*(len-1)
                 distances=array.new_float(count,0)
                 for i=0 to count-1
                     float dist=0
@@ -1105,7 +1107,7 @@ if (patternPage or patternForward) and finalM1 and barstate.isconfirmed and pmAg
                 orderIdx=array.sort_indices(distances,order.ascending)
                 for h=1 to 5
                     model=m*5+h-1
-                    if (not patternForward or array.includes(pfModels,model)) and remaining>=h and array.get(pmEntry,model)<0
+                    if (not pfFixed or array.includes(pfModels,model)) and remaining>=h and array.get(pmEntry,model)<0
                         int up=0
                         int dn=0
                         for k=0 to pmK-1
@@ -1696,27 +1698,42 @@ if barstate.islast
         table.cell(panel,0,8,"НЕ ПРОВЕРЕНО",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,1,8,str.tostring(finalBars)+" св.",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,2,8,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
-    if patternForward
-        table.cell(panel,0,0,"PATTERN 5.3",text_color=color.white,text_size=infoTextSize)
-        table.cell(panel,1,0,"ВПЕРЁД",text_color=color.orange,text_size=infoTextSize)
+    if pfFixed
+        table.cell(panel,0,0,rapidPage ? "RAPID 5.4" : "PATTERN 5.3",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,0,rapidPage ? "5 БЛОКОВ" : "ВПЕРЁД",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,0,1,"ОБУЧ / ПРОВ",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,1,str.tostring(pmTrain)+"/"+str.tostring(pmTest),text_color=color.white,text_size=infoTextSize)
-        table.cell(panel,2,1,str.tostring(pmTotalTest)+" · "+str.tostring(int(math.max(0,math.min(pmTotalTest,math.floor((time_close-pfStart)/60000.0))))),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,1,rapidPage ? str.tostring(pmTotalTest) : str.tostring(pmTotalTest)+" · "+str.tostring(int(math.max(0,math.min(pmTotalTest,math.floor((time_close-pfStart)/60000.0))))),text_color=color.white,text_size=infoTextSize)
         table.cell(panel,0,2,"БЕЗУБ.",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,2,str.tostring(finalBreakEven,"#.0")+"%",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,2,2,pmTrain==pmTrainDepth ? (pmTest>=pmTotalTest ? "ЗАВЕРШЁН" : pmTest>0 ? "ТЕСТ ИДЁТ" : "ЖДЁМ СВ.") : "МАЛО ИСТ.",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,0,3,"ДЛ/МИН/НАП",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,3,"ТОЧН · N · ЧАСТ",text_color=color.white,text_size=infoTextSize)
-        table.cell(panel,2,3,"ИТОГ · СЕР",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,3,rapidPage ? "ИТОГ · СЕР · БЛ" : "ИТОГ · СЕР",text_color=color.white,text_size=infoTextSize)
+        ranks=array.new_float(5,0.0)
         for k=0 to 4
             model=array.get(pfModels,k)
             direction=array.get(pfSigns,k)
+            float total=0.0
+            for f=0 to 4
+                idx=model*5+f
+                total+=(direction==1 ? array.get(pmW,idx) : array.get(pmL,idx))*finalPayout/100-(direction==1 ? array.get(pmL,idx) : array.get(pmW,idx))
+            array.set(ranks,k,total)
+        rankOrder=array.sort_indices(ranks,order.descending)
+        for k=0 to 4
+            pick=rapidPage ? array.get(rankOrder,k) : k
+            model=array.get(pfModels,pick)
+            direction=array.get(pfSigns,pick)
             int w=0
             int l=0
             int draws=0
+            int positiveBlocks=0
             for f=0 to 4
                 idx=model*5+f
+                bw=direction==1 ? array.get(pmW,idx) : array.get(pmL,idx)
+                bl=direction==1 ? array.get(pmL,idx) : array.get(pmW,idx)
+                positiveBlocks+=bw*finalPayout/100-bl>0 ? 1 : 0
                 w+=direction==1 ? array.get(pmW,idx) : array.get(pmL,idx)
                 l+=direction==1 ? array.get(pmL,idx) : array.get(pmW,idx)
                 draws+=array.get(pmD,idx)
@@ -1725,7 +1742,7 @@ if barstate.islast
             freq=100.0*(n+draws)/math.max(1,pmTest)
             table.cell(panel,0,k+4,str.tostring(int(math.floor(model/5))+3)+"/"+str.tostring(model%5+1)+"/"+(direction==1 ? "П" : "О"),text_color=color.white,text_size=infoTextSize)
             table.cell(panel,1,k+4,(n>0 ? str.tostring(100.0*w/n,"#.0")+"%" : "—")+" · "+str.tostring(n)+" · "+str.tostring(freq,"#.0")+"%",text_color=color.white,text_size=infoTextSize)
-            table.cell(panel,2,k+4,str.tostring(net,"#.0")+" · "+str.tostring(array.get(pfWorst,model)),text_color=net>0 ? color.lime : net<0 ? color.red : color.silver,text_size=infoTextSize)
+            table.cell(panel,2,k+4,str.tostring(net,"#.0")+" · "+str.tostring(array.get(pfWorst,model))+(rapidPage ? " · "+str.tostring(positiveBlocks)+"/5" : ""),text_color=net>0 ? color.lime : net<0 ? color.red : color.silver,text_size=infoTextSize)
     if patternPage
         table.cell(panel,0,0,"PATTERN 5.0",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,"5 БЛОКОВ",text_color=color.orange,text_size=infoTextSize)
