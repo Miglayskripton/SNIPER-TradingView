@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V4.4 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.4", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V4.5 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V4.5", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -19,7 +19,7 @@ showSignals = input.bool(true, "Показывать стрелки на гра�
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("FINAL 4.4", "Страница меню", options=["FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("MARKET DNA", "Страница меню", options=["MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -706,7 +706,8 @@ if microPage and barstate.isconfirmed and robustAge >= 0 and robustAge < stableB
 // V4.2 experimental M1 engine. No broker execution.
 // Context modules VOLT, COMPRESSION, ANOMALY and CONSENSUS are not independent directional votes.
 f44Page = infoPage == "FINAL 4.4"
-finalResearch = infoPage == "FINAL 4.3" or f44Page
+dnaPage = infoPage == "MARKET DNA"
+finalResearch = infoPage == "FINAL 4.3" or f44Page or dnaPage
 finalPage = infoPage == "FINAL TEST" or finalResearch
 finalPayout = input.float(80.0,"FINAL: выплата (%)",minval=1,maxval=100,group=G_RESEARCH)
 finalStart = input.time(0,"FINAL: начало нового теста (0 = история)",group=G_RESEARCH)
@@ -861,6 +862,86 @@ if f44Page and finalM1 and barstate.isconfirmed and f43Age>=0 and f43Age<2*f43De
                             array.set(f44L,idx,array.get(f44L,idx)+1)
                         else
                             array.set(f44D,idx,array.get(f44D,idx)+1)
+
+// V4.5: 64 discrete candle contexts; chronological frozen training.
+// Training outcomes must mature within training. One validation position at a time.
+dnaMin = input.int(30,"DNA: минимум примеров",minval=10,maxval=500,group=G_RESEARCH)
+dnaMargin = input.float(3.0,"DNA: запас над безуб. (п.п.)",minval=0,maxval=20,group=G_RESEARCH)
+dnaAtr = ta.atr(14)
+dnaAvgAtr = ta.sma(dnaAtr,50)
+dnaHi = ta.highest(high,20)
+dnaLo = ta.lowest(low,20)
+dnaReady = not na(dnaAvgAtr) and not na(close[2]) and dnaHi>dnaLo and dnaAtr>0
+dnaKey = (close>=open ? 1 : 0)+(close[1]>=open[1] ? 2 : 0)+(close[2]>=open[2] ? 4 : 0)+(math.abs(close-open)>=0.5*dnaAtr ? 8 : 0)+(dnaAtr>=dnaAvgAtr ? 16 : 0)+(close>=(dnaHi+dnaLo)/2 ? 32 : 0)
+var array<int> dnaW = array.new_int(320,0)
+var array<int> dnaL = array.new_int(320,0)
+var array<int> dnaLast = array.new_int(320,-100)
+var int dnaTrain = 0
+var int dnaTest = 0
+var int dnaWins = 0
+var int dnaLosses = 0
+var int dnaDraws = 0
+var int dnaSkipped = 0
+var int dnaEntry = na
+var int dnaTime = na
+var float dnaPrice = na
+var int dnaDir = 0
+var int dnaH = 0
+var int dnaSelected = 0
+var array<int> dnaHW = array.new_int(5,0)
+var array<int> dnaHL = array.new_int(5,0)
+if dnaPage and finalM1 and barstate.isconfirmed and f43Age>=0 and f43Age<2*f43Depth
+    if f43Age>=f43Depth
+        dnaTrain+=1
+        for h = 1 to 5
+            if bar_index>=h and dnaReady[h] and f43Age+h<2*f43Depth and time_close-time_close[h]==60000*h
+                k = dnaKey[h]*5+h-1
+                if bar_index-h>=array.get(dnaLast,k)
+                    array.set(dnaLast,k,bar_index)
+                    if close>close[h]
+                        array.set(dnaW,k,array.get(dnaW,k)+1)
+                    else if close<close[h]
+                        array.set(dnaL,k,array.get(dnaL,k)+1)
+    else
+        dnaTest+=1
+        if not na(dnaEntry) and bar_index>=dnaEntry+dnaH
+            if bar_index==dnaEntry+dnaH and time_close-dnaTime==60000*dnaH
+                outcome = dnaDir*(close-dnaPrice)
+                if outcome>0
+                    dnaWins+=1
+                    array.set(dnaHW,dnaH-1,array.get(dnaHW,dnaH-1)+1)
+                else if outcome<0
+                    dnaLosses+=1
+                    array.set(dnaHL,dnaH-1,array.get(dnaHL,dnaH-1)+1)
+                else
+                    dnaDraws+=1
+            else
+                dnaSkipped+=1
+            dnaEntry:=na
+        if na(dnaEntry) and dnaReady and dnaTrain==f43Depth
+            float bestBound = (finalBreakEven+dnaMargin)/100
+            int bestH = 0
+            int bestDir = 0
+            for h = 1 to 5
+                k = dnaKey*5+h-1
+                w = array.get(dnaW,k)
+                l = array.get(dnaL,k)
+                n = w+l
+                if n>=dnaMin
+                    p = math.max(w,l)/float(n)
+                    z = 1.96
+                    bound = (p+z*z/(2*n)-z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n)
+                    if bound>bestBound
+                        bestBound:=bound
+                        bestH:=h
+                        bestDir:=w>l ? 1 : -1
+            if bestH>0 and f43Age>=bestH
+                dnaEntry:=bar_index
+                dnaTime:=time_close
+                dnaPrice:=close
+                dnaDir:=bestDir
+                dnaH:=bestH
+                dnaSelected+=1
 
 var int pendingDecision = 0
 var int pendingCount = 0
@@ -1437,6 +1518,27 @@ if barstate.islast
         table.cell(panel,0,8,"НЕ ПРОВЕРЕНО",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,1,8,str.tostring(finalBars)+" св.",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,2,8,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
+    if dnaPage
+        dn = dnaWins+dnaLosses
+        table.cell(panel,0,0,"MARKET DNA",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,0,"ПРОВЕРКА",text_color=color.orange,text_size=infoTextSize)
+        table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
+        table.cell(panel,0,1,"ОБУЧ / ПРОВ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,1,str.tostring(dnaTrain)+"/"+str.tostring(dnaTest),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,1,str.tostring(f43Depth),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,2,"ТОЧН / БЕЗУБ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,2,dn>0 ? str.tostring(100.0*dnaWins/dn,"#.0")+"%" : "—",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,2,str.tostring(finalBreakEven,"#.0")+"%",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,3,"В / П / НИЧ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,3,str.tostring(dnaWins)+"/"+str.tostring(dnaLosses)+"/"+str.tostring(dnaDraws),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,3,str.tostring(dnaWins*finalPayout/100-dnaLosses,"#.0"),text_color=color.white,text_size=infoTextSize)
+        for h = 1 to 5
+            w = array.get(dnaHW,h-1)
+            l = array.get(dnaHL,h-1)
+            n = w+l
+            table.cell(panel,0,h+3,str.tostring(h)+" мин",text_color=color.white,text_size=infoTextSize)
+            table.cell(panel,1,h+3,n>0 ? str.tostring(100.0*w/n,"#.0")+"%" : "—",text_color=color.white,text_size=infoTextSize)
+            table.cell(panel,2,h+3,str.tostring(n),text_color=color.white,text_size=infoTextSize)
     if f44Page
         table.cell(panel,0,0,"FINAL 4.4",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,f44Relax ? "РАСШ. ТЕСТ" : "БАЗА",text_color=color.orange,text_size=infoTextSize)
@@ -1478,7 +1580,7 @@ if barstate.islast
                 table.cell(panel,2,rr+4,str.tostring(net,"#.0")+" · "+str.tostring(freq,"#.0")+"%",text_color=n<f43Min ? color.silver : net>0 ? color.lime : color.red,text_size=infoTextSize)
             else
                 table.cell(panel,0,rr+4,"Мало данных",text_color=color.silver,text_size=infoTextSize)
-    if finalResearch and not f44Page
+    if finalResearch and not f44Page and not dnaPage
         table.cell(panel,0,0,"FINAL 4.3",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,"ИССЛЕДОВАНИЕ",text_color=color.orange,text_size=infoTextSize)
         table.cell(panel,2,0,"ДЕМО",text_color=color.orange,text_size=infoTextSize)
