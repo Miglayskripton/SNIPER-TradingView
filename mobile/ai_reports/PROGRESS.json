@@ -1,24 +1,12 @@
 {
-  "cycle": 29,
-  "last": 1797473580,
+  "cycle": 30,
+  "last": 1797474540,
   "complete": true,
   "results": [
     {
-      "pid": 27166,
-      "cpu_seconds": 1.17,
-      "rate": 0.005,
-      "kind": 0,
-      "threshold": 0.66,
-      "wins": 34,
-      "losses": 34,
-      "draws": 0,
-      "net": -6.8,
-      "accepted": false
-    },
-    {
-      "pid": 27165,
-      "cpu_seconds": 1.17,
-      "rate": 0.002,
+      "pid": 32084,
+      "cpu_seconds": 1.19,
+      "rate": 0.008,
       "kind": 0,
       "threshold": null,
       "wins": 0,
@@ -28,33 +16,21 @@
       "accepted": false
     },
     {
-      "pid": 27164,
-      "cpu_seconds": 1.18,
-      "rate": 0.015,
+      "pid": 32077,
+      "cpu_seconds": 1.47,
+      "rate": 0.004,
       "kind": 0,
-      "threshold": null,
-      "wins": 0,
-      "losses": 0,
-      "draws": 0,
-      "net": 0.0,
-      "accepted": false
+      "threshold": 0.63,
+      "wins": 57,
+      "losses": 43,
+      "draws": 6,
+      "net": 2.6,
+      "accepted": true
     },
     {
-      "pid": 27160,
-      "cpu_seconds": 2.69,
-      "rate": 0.0005,
-      "kind": 0,
-      "threshold": null,
-      "wins": 0,
-      "losses": 0,
-      "draws": 0,
-      "net": 0.0,
-      "accepted": false
-    },
-    {
-      "pid": 27163,
-      "cpu_seconds": 2.55,
-      "rate": 0.0005,
+      "pid": 32083,
+      "cpu_seconds": 1.73,
+      "rate": 0.0008,
       "kind": 1,
       "threshold": null,
       "wins": 0,
@@ -64,9 +40,33 @@
       "accepted": false
     },
     {
-      "pid": 27164,
-      "cpu_seconds": 1.41,
-      "rate": 0.005,
+      "pid": 32080,
+      "cpu_seconds": 2.3,
+      "rate": 0.0008,
+      "kind": 0,
+      "threshold": 0.55,
+      "wins": 139,
+      "losses": 146,
+      "draws": 10,
+      "net": -34.8,
+      "accepted": false
+    },
+    {
+      "pid": 32085,
+      "cpu_seconds": 2.81,
+      "rate": 0.02,
+      "kind": 0,
+      "threshold": null,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "net": 0.0,
+      "accepted": false
+    },
+    {
+      "pid": 32082,
+      "cpu_seconds": 2.97,
+      "rate": 0.004,
       "kind": 1,
       "threshold": null,
       "wins": 0,
@@ -76,9 +76,21 @@
       "accepted": false
     },
     {
-      "pid": 27165,
+      "pid": 32084,
+      "cpu_seconds": 1.38,
+      "rate": 0.008,
+      "kind": 1,
+      "threshold": null,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "net": 0.0,
+      "accepted": false
+    },
+    {
+      "pid": 32085,
       "cpu_seconds": 1.37,
-      "rate": 0.015,
+      "rate": 0.02,
       "kind": 1,
       "threshold": null,
       "wins": 0,
@@ -88,11 +100,23 @@
       "accepted": false
     },
     {
-      "pid": 27160,
-      "cpu_seconds": 2.17,
-      "rate": 0.002,
+      "pid": 32082,
+      "cpu_seconds": 1.2,
+      "rate": 0.02,
       "kind": 2,
-      "threshold": 0.6,
+      "threshold": null,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "net": 0.0,
+      "accepted": false
+    },
+    {
+      "pid": 32077,
+      "cpu_seconds": 2.64,
+      "rate": 0.004,
+      "kind": 2,
+      "threshold": 0.63,
       "wins": 29,
       "losses": 31,
       "draws": 2,
@@ -100,69 +124,33 @@
       "accepted": false
     },
     {
-      "pid": 27166,
-      "cpu_seconds": 2.53,
-      "rate": 0.002,
-      "kind": 1,
-      "threshold": null,
-      "wins": 0,
-      "losses": 0,
-      "draws": 0,
-      "net": 0.0,
-      "accepted": false
-    },
-    {
-      "pid": 27163,
-      "cpu_seconds": 2.98,
-      "rate": 0.0005,
-      "kind": 2,
-      "threshold": null,
-      "wins": 0,
-      "losses": 0,
-      "draws": 0,
-      "net": 0.0,
-      "accepted": false
-    },
-    {
-      "pid": 27164,
-      "cpu_seconds": 1.2,
-      "rate": 0.005,
+      "pid": 32083,
+      "cpu_seconds": 2.65,
+      "rate": 0.008,
       "kind": 2,
       "threshold": 0.66,
-      "wins": 21,
-      "losses": 16,
-      "draws": 1,
-      "net": 0.8,
-      "accepted": false
-    },
-    {
-      "pid": 27165,
-      "cpu_seconds": 1.19,
-      "rate": 0.015,
-      "kind": 2,
-      "threshold": null,
-      "wins": 0,
-      "losses": 0,
-      "draws": 0,
-      "net": 0.0,
-      "accepted": false
-    },
-    {
-      "pid": 27163,
-      "cpu_seconds": 2.25,
-      "rate": 0.0005,
-      "kind": 3,
-      "threshold": 0.6,
-      "wins": 55,
+      "wins": 48,
       "losses": 51,
-      "draws": 1,
-      "net": -7.0,
+      "draws": 3,
+      "net": -12.6,
       "accepted": false
     },
     {
-      "pid": 27160,
-      "cpu_seconds": 2.18,
-      "rate": 0.005,
+      "pid": 32080,
+      "cpu_seconds": 3.35,
+      "rate": 0.0008,
+      "kind": 2,
+      "threshold": 0.55,
+      "wins": 131,
+      "losses": 109,
+      "draws": 17,
+      "net": -4.2,
+      "accepted": false
+    },
+    {
+      "pid": 32083,
+      "cpu_seconds": 1.37,
+      "rate": 0.008,
       "kind": 3,
       "threshold": null,
       "wins": 0,
@@ -172,9 +160,9 @@
       "accepted": false
     },
     {
-      "pid": 27166,
-      "cpu_seconds": 3.14,
-      "rate": 0.002,
+      "pid": 32080,
+      "cpu_seconds": 1.41,
+      "rate": 0.02,
       "kind": 3,
       "threshold": null,
       "wins": 0,
@@ -184,9 +172,21 @@
       "accepted": false
     },
     {
-      "pid": 27164,
-      "cpu_seconds": 1.39,
-      "rate": 0.015,
+      "pid": 32082,
+      "cpu_seconds": 2.51,
+      "rate": 0.004,
+      "kind": 3,
+      "threshold": null,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "net": 0.0,
+      "accepted": false
+    },
+    {
+      "pid": 32084,
+      "cpu_seconds": 2.66,
+      "rate": 0.0008,
       "kind": 3,
       "threshold": null,
       "wins": 0,
@@ -196,14 +196,14 @@
       "accepted": false
     }
   ],
-  "accepted": 0,
-  "created": 1797473698,
+  "accepted": 1,
+  "created": 1797474615,
   "total": 16,
-  "elapsed": 12.3,
+  "elapsed": 10.9,
   "analysis": {
-    "no_selection": 12,
+    "no_selection": 11,
     "failed_control": 4,
-    "passed": 0
+    "passed": 1
   },
   "comparison": {
     "base": {
