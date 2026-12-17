@@ -1,6 +1,7 @@
 import csv, json, math, os, sqlite3, urllib.request, datetime, threading, time, base64, urllib.error
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import multiprocessing as mp
+import random
 TURBO_WORKERS=8
 TURBO_RAM=2*1024**3
 for _key in ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS'):
@@ -234,10 +235,15 @@ def fast_fold(args):
             x.extend([max(-4,min(4,move/(scale*math.sqrt(k)))),move/max(path,1e-8),sum(v>0 for v in q)/k-.5])
         x.extend([max(-4,min(4,(c[i]-sum(c[i-19:i+1])/20)/(scale*4))),sum(map(abs,d[-5:]))/(5*scale)-1])
         if kind%2: x.extend([v*abs(v) for v in x[1:]])
-        if kind>=4:
+        if kind>=4 and kind<8:
             o,h,l=rows[i][2:5]
             span=max(h-l,1e-8) if o is not None else 1.
             x.extend([(c[i]-o)/span,(h-c[i])/span,(c[i]-l)/span,1.] if o is not None else [0.,0.,0.,0.])
+        if kind>=8:
+            for k in (5,15,30,60):
+                q=c[i-k+1:i+1]; span=max(max(q)-min(q),1e-8)
+                x.extend([(c[i]-min(q))/span-.5, (c[i]-sum(q)/k)/(scale*math.sqrt(k))])
+            x=[max(-4,min(4,v)) for v in x]
         return x
     w=[0.]*len(vec(60)); split=int(len(c)*.6); hold=int(len(c)*.8)
     thresholds=(.53,.55,.57,.60,.63,.66)
@@ -301,9 +307,10 @@ def fast_replay(db):
     if len(rows)<1000: return []
     workers=min(8,len(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else (os.cpu_count() or 1))
     coverage=sum(r[2] is not None for r in rows)
-    kinds=(0,1,2,3,4,5,6,7) if coverage>=len(rows)*.8 else (0,1,2,3)
+    kinds=(0,2,4,6,8,9,10,11) if coverage>=len(rows)*.8 else (0,2,8,9,10,11)
     cycle=int(STATE.get('auto_cycle',1))
-    rates=((.001,.003,.01,.025),(.0005,.002,.005,.015),(.0008,.004,.008,.02))[(cycle-1)%3]
+    rng=random.Random(cycle)
+    rates=(.0008,.004,round(10**rng.uniform(-4,-2.5),7),round(10**rng.uniform(-2.5,-1.5),7))
     jobs=[(rows,k,r) for k in kinds for r in rates]
     with LOCK: STATE.update(ohlc_count=coverage,ohlc_total=len(rows))
     started=time.monotonic(); results=[]
@@ -353,6 +360,25 @@ def publish_report(report):
     except Exception as e:
         with LOCK: STATE['sync_status']='Ошибка GitHub: '+str(e)
 
+def summarize_history(memory):
+    cycles=[]; leaders={}
+    if memory.exists():
+        with memory.open() as f:
+            for line in f:
+                try: item=json.loads(line)
+                except ValueError: continue
+                cycles.append({k:item.get(k) for k in ('cycle','created','last','complete','total','accepted','elapsed','analysis')})
+                if not item.get('complete'): continue
+                for v in item.get('results',[]):
+                    if not v.get('accepted'): continue
+                    key=(v['kind'],v['rate'],v['threshold'])
+                    old=leaders.get(key,dict(kind=key[0],rate=key[1],threshold=key[2],passes=0,best_net=None))
+                    old['passes']+=1
+                    old['best_net']=max(v['net'],old['best_net']) if old['best_net'] is not None else v['net']
+                    old['last_cycle']=item['cycle']
+                    leaders[key]=old
+    return dict(cycles=cycles,completed=sum(bool(v['complete']) for v in cycles),tested=sum(v.get('total') or 0 for v in cycles if v['complete']),leaders=sorted(leaders.values(),key=lambda v:(v['passes'],v['best_net']),reverse=True)[:30])
+
 def autonomous_worker():
     db=sqlite3.connect(DB,timeout=30)
     memory=ROOT/'evolution_reports.jsonl'
@@ -384,12 +410,22 @@ def autonomous_worker():
             with LOCK:
                 total=STATE.get('fast_total',0); elapsed=STATE.get('fast_elapsed',0)
                 comparison=STATE.get('historical_comparison',{})
+            saved=db.execute('SELECT data FROM evolution WHERE id=1').fetchone()
+            if saved:
+                snapshot=json.loads(saved[0])
+                comparison=historical_compare(db,snapshot)
+                with LOCK: STATE['historical_comparison']=comparison
+            with LOCK:
+                online={k:STATE.get(k) for k in ('generation','online_learned','trial_count','candidate_net','base_net','live_wins','live_losses','live_draws','feed_error')}
             analysis=dict(no_selection=sum(v.get('threshold') is None for v in results),failed_control=sum(v.get('threshold') is not None and not v.get('accepted') for v in results),passed=sum(bool(v.get('accepted')) for v in results))
             report=dict(cycle=cycle,last=latest,complete=complete,results=results,accepted=analysis['passed'],created=int(time.time()),total=total,elapsed=elapsed,analysis=analysis,comparison=comparison)
             with LOCK: STATE['auto_analysis']=analysis
             with memory.open('a') as f: f.write(json.dumps(report)+'\n')
             with LOCK: STATE.update(fast_running=False,fast_results=results,auto_accepted=report['accepted'])
             if complete: last=latest
+            history=summarize_history(memory)
+            report.update(history=history,online=online,version='11.3')
+            with LOCK: STATE['lab_history']=history
             publish_report(report)
             time.sleep(60 if complete else 180)
         except Exception as e:
@@ -417,7 +453,7 @@ def historical_compare(db,ev):
     result={}
     for name,w in [('base',ev['model']['weights']),('candidate',ev['candidate'])]:
         wins=losses=draws=0; last=-1; checked=0
-        for i in range(start,len(c)-3):
+        for i in range(max(start,len(c)-360),len(c)-3):
             if ts[i]-ts[i-14]!=840 or ts[i+3]-ts[i]!=180: continue
             checked+=1
             p=predict(w,features(c,i))
@@ -537,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body="""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SNIPER</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0b1018;color:#e8eef8;font:14px system-ui,sans-serif}main,header{max-width:760px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:21px;margin:0}small,.muted{color:#9baac0}h2{font-size:17px;margin:12px 0}nav{position:sticky;top:0;z-index:2;background:#101824;display:flex;justify-content:center;gap:3px;padding:7px 4px}button,a.action{font:inherit;color:#cbd8eb;background:#192538;border:0;border-radius:9px;padding:10px 6px;text-decoration:none;cursor:pointer}nav button{flex:1;max-width:150px;font-size:12px}button.active{background:#245c99;color:white}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile,details,.panel{background:#131e2c;border:1px solid #253247;border-radius:12px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}.tile strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}.good{color:#65dba5}.bad{color:#ff9292}.line{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #253247}.line span:last-child{text-align:right}progress{width:100%;height:9px;accent-color:#60a5fa}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}section[hidden]{display:none}.pill{font-size:11px;border:1px solid #3b526e;padding:5px 8px;border-radius:20px}footer{padding:10px;color:#9baac0;text-align:center}a{color:#91caff}
-</style><header><div><h1>SNIPER <span class="muted">11.2</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
+</style><header><div><h1>SNIPER <span class="muted">11.3</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
 const tabs=['Главная','Обучение','Статистика','Система','GitHub'];let current=0,d={};const E=id=>document.getElementById(id);const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const fmt=v=>typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v??'—';const acc=(w,l)=>w+l?100*w/(w+l):null;const pct=v=>v==null?'—':fmt(v)+'%';const tile=(k,v,cls='')=>'<div class="tile"><small>'+esc(k)+'</small><strong class="'+cls+'">'+esc(fmt(v))+'</strong></div>';const grid=(...v)=>'<div class="grid">'+v.join('')+'</div>';const line=(k,v)=>'<div class="line"><span class="muted">'+esc(k)+'</span><span>'+esc(fmt(v))+'</span></div>';const panel=(t,v)=>'<div class="panel"><h2>'+esc(t)+'</h2>'+v+'</div>';const bar=(n,m)=>'<progress value="'+Number(n||0)+'" max="'+Math.max(1,Number(m||1))+'"></progress>';const sign=v=>v>0?'good':v<0?'bad':'';const details=(id,t,v)=>'<details id="'+id+'"><summary>'+esc(t)+'</summary>'+v+'</details>';const record=m=>[m.wins||0,m.losses||0,m.draws||0].join(' / ');const temp=k=>{let a=(d.thermal_sensors||[]).filter(v=>v.kind===k).map(v=>v.celsius);return a.length?fmt(Math.max(...a))+' °C':'—'};
 E('nav').innerHTML=tabs.map((t,i)=>'<button data-tab="'+i+'">'+t+'</button>').join('');E('nav').onclick=e=>{if(e.target.dataset.tab!==undefined){current=Number(e.target.dataset.tab);render()}};
 function render(){let opened=[...document.querySelectorAll('details[open]')].map(e=>e.id);let w=d.wins||0,l=d.losses||0,lw=d.live_wins||0,ll=d.live_losses||0;let state=d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'Ожидание';let pages=[
@@ -545,7 +581,7 @@ panel('Состояние',esc(d.status)+bar(d.progress,100))+grid(tile('Точ�
 grid(tile('Автоцикл',d.auto_cycle),tile('Онлайн примеров',d.online_learned),tile('Прошли контроль',d.auto_accepted),tile('Обучающих примеров',d.learned))+panel('Исследование',line('Статус',state)+line('Тесты',(d.fast_done||0)+' / '+(d.fast_total||0))+bar(d.fast_done,d.fast_total)+line('Время, сек',d.fast_elapsed)+line('До нового цикла, рыночных сек',d.auto_wait)+line('Без отбора',d.auto_analysis?.no_selection)+line('Не прошли контроль',d.auto_analysis?.failed_control)+line('История кандидата',d.candidate_history)+line('Полные свечи OHLC',(d.ohlc_count||0)+' / '+(d.ohlc_total||0)))+details('experiments','Результаты экспериментов ('+(d.fast_results||[]).length+')',(d.fast_results||[]).map(m=>line('Модель '+(m.kind+1)+' · шаг '+m.rate,record(m)+' | '+fmt(m.net)+' | '+(m.accepted?'Прошла':'Не прошла'))).join('')),
 grid(tile('Победы онлайн',lw,'good'),tile('Поражения онлайн',ll,'bad'),tile('Кандидат онлайн',d.candidate_net,sign(d.candidate_net)),tile('База онлайн',d.base_net,sign(d.base_net)))+panel('Историческая проверка',Object.entries(d.historical_comparison||{}).map(([k,m])=>line(k==='base'?'База':'Кандидат',record(m)+' | итог '+fmt(m.net))).join('')+line('Победы / поражения / ничьи',record(d))+line('Ничьи онлайн',d.live_draws)+line('Порог',d.threshold))+details('research','Исторический тренажёр',(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>line(m.name+' · '+m.threshold,pct(m.accuracy)+' | '+fmt(m.net))).join('')+line('Контроль',d.selected&&d.holdout?'Проведён':'Не проводился')),
 grid(tile('Процессор',temp('cpu')),tile('Аккумулятор',temp('battery')),tile('Графический чип',temp('gpu')),tile('Лимит процессов',d.max_workers))+panel('Производительность',line('Цель памяти','2048 МБ')+line('Память основного процесса, МБ',d.main_rss)+line('Процессы с результатом',d.fast_pids)+line('Время процессора, сек',d.fast_cpu)+line('Скорость, свечей/с',d.research_speed)+line('Предупреждение',d.fast_warning||'Нет'))+details('sensors','Все датчики ('+(d.thermal_sensors||[]).length+')',(d.thermal_sensors||[]).map(v=>line(v.name,fmt(v.celsius)+' °C')).join(''))+details('errors','Диагностика',Object.entries(d).filter(([k,v])=>k.includes('error')&&v).map(([k,v])=>line(k,v)).join('')||'Нет ошибок'),
-panel('Синхронизация',line('Статус',d.sync_status||'Ожидание')+line('Ветка','ai-evolution')+line('Цикл',d.auto_cycle))+'<a class="action" href="https://github.com/Miglayskripton/SNIPER-TradingView/tree/ai-evolution">Открыть отчёты</a>'
+panel('Синхронизация',line('Статус',d.sync_status||'Ожидание')+line('Ветка','ai-evolution')+line('Цикл',d.auto_cycle)+line('Завершено циклов',d.lab_history?.completed)+line('Проверено вариантов',d.lab_history?.tested))+details('leaders','Лучшие варианты за всё время',(d.lab_history?.leaders||[]).map(m=>line('Модель '+(m.kind+1)+' · '+m.rate,'Проходов '+m.passes+' | лучший итог '+fmt(m.best_net))).join(''))+'<a class="action" href="https://github.com/Miglayskripton/SNIPER-TradingView/tree/ai-evolution">Открыть отчёты</a>'
 ];E('main').innerHTML=pages[current];opened.forEach(id=>{if(E(id))E(id).open=true});[...E('nav').children].forEach((b,i)=>b.classList.toggle('active',i===current))}
 E('copy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(d,null,2));E('copy').textContent='Скопировано'}catch(e){location.href='/status'}};async function tick(){try{let r=await fetch('/status',{cache:'no-store'});if(!r.ok)throw Error();d=await r.json();render();E('connection').textContent='Связь активна · '+new Date().toLocaleTimeString('ru-RU')}catch(e){E('connection').textContent='Нет связи с SNIPER'}finally{setTimeout(tick,2000)}}render();tick();
 </script></html>""".encode();typ='text/html'
