@@ -265,6 +265,8 @@ def fast_fold(args):
     stats={t:[0,0,0,-1] for t in thresholds}; selected=None; final=[0,0,0,-1]
     pending={}
     regime_weights={}
+    blocks=[[0,0,0] for _ in range(4)]
+    family=kind%3 if kind>=12 else 0
     for i in range(60,len(c)):
         if i==hold:
             eligible=[t for t,v in stats.items() if v[0]+v[1]>=50 and .8*v[0]-v[1]>0]
@@ -279,10 +281,21 @@ def fast_fold(args):
                     if j>=v[3] and abs(p-.5)>=t-.5:
                         outcome=d*(1 if p>.5 else -1)
                         v[0]+=outcome>0;v[1]+=outcome<0;v[2]+=outcome==0;v[3]=i
+                        if v is final:
+                            b=blocks[min(3,4*(j-hold)//max(1,len(c)-hold))]
+                            b[0]+=outcome>0;b[1]+=outcome<0;b[2]+=outcome==0
                 if d:
                     e=float(d>0)-p
                     current=regime_weights.get(regime,w) if kind%4>=2 else w
-                    updated=[max(-3,min(3,v+rate*(e*z-.003*v))) for v,z in zip(current,x)]
+                    if family==1:
+                        err=(1 if d>0 else -1)-max(-1,min(1,sum(a*b for a,b in zip(current,x))))
+                        norm=max(1.,sum(z*z for z in x))
+                        updated=[max(-3,min(3,v+rate*(err*z/norm-.003*v))) for v,z in zip(current,x)]
+                    elif family==2:
+                        y=1 if d>0 else -1
+                        err=y if y*sum(a*b for a,b in zip(current,x))<.5 else 0.
+                        updated=[max(-3,min(3,v+rate*(err*z-.003*v))) for v,z in zip(current,x)]
+                    else: updated=[max(-3,min(3,v+rate*(e*z-.003*v))) for v,z in zip(current,x)]
                     if kind%4>=2: regime_weights[regime]=updated
                     else: w=updated
         if ts[i]-ts[i-60]==3600:
@@ -291,7 +304,7 @@ def fast_fold(args):
             current=regime_weights.get(regime,w) if kind%4>=2 else w
             pending[i+3]=(i,x,predict(current,x),regime)
     wins,losses,draws,_=final
-    return dict(weights=w,regimes=regime_weights,trained_until=ts[-1],pid=os.getpid(),cpu_seconds=round(time.process_time()-cpu_start,2),rate=rate,kind=kind,threshold=selected,wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2),accepted=selected is not None and wins+losses>=50 and .8*wins-losses>0)
+    return dict(family=family,blocks=[dict(wins=b[0],losses=b[1],draws=b[2],net=round(.8*b[0]-b[1],2)) for b in blocks],weights=w,regimes=regime_weights,trained_until=ts[-1],pid=os.getpid(),cpu_seconds=round(time.process_time()-cpu_start,2),rate=rate,kind=kind,threshold=selected,wins=wins,losses=losses,draws=draws,net=round(.8*wins-losses,2),accepted=selected is not None and wins+losses>=50 and .8*wins-losses>0 and sum(b[0]+b[1]>=10 and .8*b[0]-b[1]>0 for b in blocks)>=3)
 
 def thermal_read():
     sensors=[]
@@ -324,7 +337,9 @@ def fast_replay(db):
     coverage=sum(r[2] is not None for r in rows)
     kinds=(0,2,4,6,8,9,10,11) if coverage>=len(rows)*.8 else (0,2,8,9,10,11)
     cycle=int(STATE.get('auto_cycle',1))
-    kinds=tuple(kinds[:3])+tuple((12,13,14,15,16,17)[(cycle%2)*3:(cycle%2)*3+3])
+    kinds=(2,10,11,12,13,14,15,16,17)
+    offset=(cycle%3)*3
+    kinds=(kinds[offset:]+kinds[:offset])[:6]
     rng=random.Random(cycle)
     history=summarize_history(ROOT/'evolution_reports.jsonl')
     leaders=history['leaders']
@@ -461,7 +476,7 @@ def lab_shadow_worker():
                     outcome=2 if target is None else 1 if target[0]>entry else -1 if target[0]<entry else 0
                     db.execute('UPDATE lab_scores SET outcome=? WHERE id=? AND t=?',(outcome,key,old))
                 reason='ожидание новой свечи'; p=None
-                if t>v['trained_until'] and t-rows[0][0]==3600 and 0<=time.time()-t<180:
+                if t>v['trained_until'] and t-rows[0][0]==3600 and 60<=time.time()-t<=75:
                     reason='ниже порога'
                     x=lab_vector(rows,v['kind'],60)
                     regime=str(int(abs(x[5])>.5))
@@ -472,7 +487,7 @@ def lab_shadow_worker():
                         db.execute('INSERT OR IGNORE INTO lab_trials VALUES (?,?,?,?,NULL)',(key,t,price,p))
                         reason='сигнал'
                 elif t-rows[0][0]!=3600: reason='разрыв свечей'
-                elif time.time()-t>=180: reason='устаревшие данные'
+                elif time.time()-t>75: reason='устаревшие данные'
                 elif last is not None and t-last<180: reason='ожидание экспирации'
                 db.execute('INSERT OR IGNORE INTO lab_observations VALUES (?,?,?,?)',(key,t,p,reason))
                 counts=dict(db.execute('SELECT outcome,count(*) FROM lab_trials WHERE id=? GROUP BY outcome',(key,)).fetchall())
@@ -485,11 +500,11 @@ def lab_shadow_worker():
                 summary.append(dict(scored=n,correct=correct,accuracy=round(100*correct/n,2) if n else None,brier=round(brier,5) if brier is not None else None,id=key,wins=wins,losses=losses,draws=counts.get(0,0),pending=counts.get(None,0),net=round(.8*wins-losses,2),reason=reason,probability=p,observations=obs,feed_age=round(time.time()-t)))
             db.commit()
             summary.sort(key=lambda v:(v['scored']>=100,v['scored']>=20,-v['brier'] if v['brier'] is not None else -1),reverse=True)
-            with LOCK: STATE['lab_shadow']=summary
+            with LOCK: STATE.update(lab_shadow=summary,lab_shadow_error='')
         except Exception as e:
             db.rollback()
             with LOCK: STATE['lab_shadow_error']=str(e)
-        time.sleep(10)
+        time.sleep(2)
 
 def autonomous_worker():
     db=sqlite3.connect(DB,timeout=30)
@@ -535,12 +550,12 @@ def autonomous_worker():
             analysis=dict(no_selection=sum(v.get('threshold') is None for v in results),failed_control=sum(v.get('threshold') is not None and not v.get('accepted') for v in results),passed=sum(bool(v.get('accepted')) for v in results))
             report=dict(cycle=cycle,last=latest,complete=complete,results=results,accepted=analysis['passed'],created=int(time.time()),total=total,elapsed=elapsed,analysis=analysis,comparison=comparison)
             with LOCK: STATE['auto_analysis']=analysis
-            report.update(online=online,version='11.7')
+            report.update(online=online,version='11.8')
             with memory.open('a') as f: f.write(json.dumps(report)+'\n')
             with LOCK: STATE.update(fast_running=False,fast_results=results,auto_accepted=report['accepted'])
             if complete: last=latest
             history=summarize_history(memory)
-            report.update(history=history,online=online,version='11.7',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''),feed_closed_age=STATE.get('feed_closed_age'))
+            report.update(history=history,online=online,version='11.8',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''),feed_closed_age=STATE.get('feed_closed_age'))
             with LOCK: STATE['lab_history']=history
             publish_report(report)
             time.sleep(5 if complete else 180)
@@ -676,7 +691,7 @@ def worker():
             saved=db.execute('SELECT data FROM evolution WHERE id=1').fetchone()
             ev=json.loads(saved[0]) if saved else None
             with LOCK: STATE.update(status='Ожидание данных',feed_error=str(e))
-        time.sleep(60)
+        time.sleep(max(1,60-time.time()%60+1))
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/export':
@@ -689,7 +704,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body="""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SNIPER</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0b1018;color:#e8eef8;font:14px system-ui,sans-serif}main,header{max-width:760px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:21px;margin:0}small,.muted{color:#9baac0}h2{font-size:17px;margin:12px 0}nav{position:sticky;top:0;z-index:2;background:#101824;display:flex;justify-content:center;gap:3px;padding:7px 4px}button,a.action{font:inherit;color:#cbd8eb;background:#192538;border:0;border-radius:9px;padding:10px 6px;text-decoration:none;cursor:pointer}nav button{flex:1;max-width:150px;font-size:12px}button.active{background:#245c99;color:white}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile,details,.panel{background:#131e2c;border:1px solid #253247;border-radius:12px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}.tile strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}.good{color:#65dba5}.bad{color:#ff9292}.line{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #253247}.line span:last-child{text-align:right}progress{width:100%;height:9px;accent-color:#60a5fa}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}section[hidden]{display:none}.pill{font-size:11px;border:1px solid #3b526e;padding:5px 8px;border-radius:20px}footer{padding:10px;color:#9baac0;text-align:center}a{color:#91caff}
-</style><header><div><h1>SNIPER <span class="muted">11.7</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
+</style><header><div><h1>SNIPER <span class="muted">11.8</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
 const tabs=['Главная','Обучение','Статистика','Система','GitHub'];let current=0,d={};const E=id=>document.getElementById(id);const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const fmt=v=>typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v??'—';const acc=(w,l)=>w+l?100*w/(w+l):null;const pct=v=>v==null?'—':fmt(v)+'%';const tile=(k,v,cls='')=>'<div class="tile"><small>'+esc(k)+'</small><strong class="'+cls+'">'+esc(fmt(v))+'</strong></div>';const grid=(...v)=>'<div class="grid">'+v.join('')+'</div>';const line=(k,v)=>'<div class="line"><span class="muted">'+esc(k)+'</span><span>'+esc(fmt(v))+'</span></div>';const panel=(t,v)=>'<div class="panel"><h2>'+esc(t)+'</h2>'+v+'</div>';const bar=(n,m)=>'<progress value="'+Number(n||0)+'" max="'+Math.max(1,Number(m||1))+'"></progress>';const sign=v=>v>0?'good':v<0?'bad':'';const details=(id,t,v)=>'<details id="'+id+'"><summary>'+esc(t)+'</summary>'+v+'</details>';const record=m=>[m.wins||0,m.losses||0,m.draws||0].join(' / ');const temp=k=>{let a=(d.thermal_sensors||[]).filter(v=>v.kind===k).map(v=>v.celsius);return a.length?fmt(Math.max(...a))+' °C':'—'};
 E('nav').innerHTML=tabs.map((t,i)=>'<button data-tab="'+i+'">'+t+'</button>').join('');E('nav').onclick=e=>{if(e.target.dataset.tab!==undefined){current=Number(e.target.dataset.tab);render()}};
 function render(){let opened=[...document.querySelectorAll('details[open]')].map(e=>e.id);let w=d.wins||0,l=d.losses||0,lw=d.live_wins||0,ll=d.live_losses||0;let state=d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'Ожидание';let pages=[
