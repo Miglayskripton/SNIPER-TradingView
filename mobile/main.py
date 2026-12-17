@@ -38,7 +38,7 @@ def download(db,live=False):
             oldest=db.execute('SELECT min(t) FROM candles').fetchone()[0]
             end=oldest-1
         for page in range(pages):
-            candles=request(dict(ticks_history='frxEURUSD',style='candles',granularity=60,count=5000,start=str(max(0,end-5000*60)),end=str(end)))
+            candles=request(dict(ticks_history='frxEURUSD',style='candles',granularity=60,count=120 if live else 5000,start=str(max(0,end-(120 if live else 5000)*60)),end=str(end)))
             rows=[(int(v['epoch']),float(v['close'])) for v in candles if int(v['epoch'])+60<=time.time()]
             rows=[(t,c) for t,c in rows if t<=end]
             before=db.total_changes
@@ -46,7 +46,7 @@ def download(db,live=False):
             db.executemany('INSERT OR REPLACE INTO ohlc VALUES (?,?,?,?,?)',[(int(v['epoch']),float(v['open']),float(v['high']),float(v['low']),float(v['close'])) for v in candles if all(k in v for k in ('open','high','low','close')) and int(v['epoch'])<=end and int(v['epoch'])+60<=time.time()])
             db.commit()
             added=db.total_changes-before
-            with LOCK: STATE.update(history_added=added,history_page=page+1,history_end=end,history_returned=len(candles))
+            with LOCK: STATE.update(history_added=added,history_page=page+1,history_end=end,history_returned=len(candles),feed_closed_age=round(time.time()-max(t for t,c in rows)-60) if rows and live else STATE.get('feed_closed_age'))
             end=min(t for t,c in rows)-1 if rows else end-5000*60
             if live: break
             with LOCK: STATE.update(status='Загрузка Deriv',progress=min(100,int(100*db.execute('SELECT count(*) FROM candles').fetchone()[0]/100000)),candles=db.execute('SELECT count(*) FROM candles').fetchone()[0])
@@ -234,6 +234,16 @@ def lab_vector_close(rows,c,kind,i):
             q=d[-k:]; move=sum(q); path=sum(map(abs,q))
             x.extend([max(-4,min(4,move/(scale*math.sqrt(k)))),move/max(path,1e-8),sum(v>0 for v in q)/k-.5])
         x.extend([max(-4,min(4,(c[i]-sum(c[i-19:i+1])/20)/(scale*4))),sum(map(abs,d[-5:]))/(5*scale)-1])
+        if kind>=12:
+            x=[1.]
+            for k in (3,5,10,20,40,60):
+                q=d[-k:]; a=sum(q)/k; vol=math.sqrt(sum((z-a)**2 for z in q)/k)
+                if kind in (12,13): x.extend([a/max(vol,1e-8), (q[-1]-a)/max(vol,1e-8),sum(z*q[j-1] for j,z in enumerate(q) if j)/max(sum(z*z for z in q),1e-16)])
+                elif kind in (14,15): x.extend([(c[i]-sum(c[i-k+1:i+1])/k)/max(scale*math.sqrt(k),1e-8),sum(z>0 for z in q)/k-.5, (max(q)+min(q))/scale])
+                else: x.extend([sum(q[-max(1,k//2):])/max(sum(map(abs,q)),1e-8),sum(abs(z)>scale*2 for z in q)/k, (q[-1]-q[0])/scale])
+            x=[max(-4,min(4,v)) for v in x]
+            if kind%2: x.extend([v*abs(v) for v in x[1:]])
+            return x
         if kind%2: x.extend([v*abs(v) for v in x[1:]])
         if kind>=4 and kind<8:
             o,h,l=rows[i][2:5]
@@ -314,6 +324,7 @@ def fast_replay(db):
     coverage=sum(r[2] is not None for r in rows)
     kinds=(0,2,4,6,8,9,10,11) if coverage>=len(rows)*.8 else (0,2,8,9,10,11)
     cycle=int(STATE.get('auto_cycle',1))
+    kinds=tuple(kinds[:3])+tuple((12,13,14,15,16,17)[(cycle%2)*3:(cycle%2)*3+3])
     rng=random.Random(cycle)
     history=summarize_history(ROOT/'evolution_reports.jsonl')
     leaders=history['leaders']
@@ -411,6 +422,20 @@ def lab_shadow(db,results):
             weakest=db.execute('SELECT m.id FROM lab_models m JOIN lab_trials t ON m.id=t.id GROUP BY m.id HAVING sum(CASE WHEN t.outcome IN (1,-1) THEN 1 ELSE 0 END)>=50 AND sum(CASE WHEN t.outcome IS NULL THEN 1 ELSE 0 END)=0 AND sum(CASE WHEN t.outcome=1 THEN .8 WHEN t.outcome=-1 THEN -1 ELSE 0 END)<0 ORDER BY sum(CASE WHEN t.outcome=1 THEN .8 WHEN t.outcome=-1 THEN -1 ELSE 0 END) LIMIT 1').fetchone()
             if not weakest:
                 weakest=db.execute('SELECT m.id FROM lab_models m JOIN lab_scores s ON m.id=s.id WHERE NOT EXISTS (SELECT 1 FROM lab_trials t WHERE t.id=m.id AND t.outcome IS NULL) GROUP BY m.id HAVING count(CASE WHEN s.outcome IN (1,-1) THEN 1 END)>=100 AND sum(CASE WHEN s.outcome IN (1,-1) AND ((s.p>.5 AND s.outcome=1) OR (s.p<.5 AND s.outcome=-1)) THEN 1 ELSE 0 END)*1.0/count(CASE WHEN s.outcome IN (1,-1) THEN 1 END)<.5 ORDER BY avg(CASE WHEN s.outcome IN (1,-1) THEN (s.p-(s.outcome=1))*(s.p-(s.outcome=1)) END) DESC LIMIT 1').fetchone()
+            if not weakest:
+                # Replace only redundant, inactive models with a different feature family.
+                if v['kind']>=12:
+                    active=db.execute('SELECT id,data FROM lab_models').fetchall()
+                    for old,raw in active:
+                        prior=json.loads(raw)
+                        if prior['kind']>=12: continue
+                        if db.execute('SELECT count(*) FROM lab_trials WHERE id=?',(old,)).fetchone()[0]: continue
+                        for peer,peerraw in active:
+                            if peer==old or json.loads(peerraw)['kind']!=prior['kind']: continue
+                            n,agree=db.execute('SELECT count(*),sum((a.p>.5)=(b.p>.5)) FROM lab_scores a JOIN lab_scores b ON a.t=b.t WHERE a.id=? AND b.id=? AND a.outcome IN (1,-1) AND b.outcome IN (1,-1)',(old,peer)).fetchone()
+                            if n>=10 and agree/n>=.95:
+                                weakest=(old,);break
+                        if weakest: break
             if not weakest: continue
             db.execute('DELETE FROM lab_models WHERE id=?',weakest)
         db.execute('INSERT OR IGNORE INTO lab_models VALUES (?,?)',(key,json.dumps(v)))
@@ -510,12 +535,12 @@ def autonomous_worker():
             analysis=dict(no_selection=sum(v.get('threshold') is None for v in results),failed_control=sum(v.get('threshold') is not None and not v.get('accepted') for v in results),passed=sum(bool(v.get('accepted')) for v in results))
             report=dict(cycle=cycle,last=latest,complete=complete,results=results,accepted=analysis['passed'],created=int(time.time()),total=total,elapsed=elapsed,analysis=analysis,comparison=comparison)
             with LOCK: STATE['auto_analysis']=analysis
-            report.update(online=online,version='11.6')
+            report.update(online=online,version='11.7')
             with memory.open('a') as f: f.write(json.dumps(report)+'\n')
             with LOCK: STATE.update(fast_running=False,fast_results=results,auto_accepted=report['accepted'])
             if complete: last=latest
             history=summarize_history(memory)
-            report.update(history=history,online=online,version='11.6',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''))
+            report.update(history=history,online=online,version='11.7',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''),feed_closed_age=STATE.get('feed_closed_age'))
             with LOCK: STATE['lab_history']=history
             publish_report(report)
             time.sleep(5 if complete else 180)
@@ -664,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body="""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SNIPER</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0b1018;color:#e8eef8;font:14px system-ui,sans-serif}main,header{max-width:760px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:21px;margin:0}small,.muted{color:#9baac0}h2{font-size:17px;margin:12px 0}nav{position:sticky;top:0;z-index:2;background:#101824;display:flex;justify-content:center;gap:3px;padding:7px 4px}button,a.action{font:inherit;color:#cbd8eb;background:#192538;border:0;border-radius:9px;padding:10px 6px;text-decoration:none;cursor:pointer}nav button{flex:1;max-width:150px;font-size:12px}button.active{background:#245c99;color:white}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile,details,.panel{background:#131e2c;border:1px solid #253247;border-radius:12px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}.tile strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}.good{color:#65dba5}.bad{color:#ff9292}.line{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #253247}.line span:last-child{text-align:right}progress{width:100%;height:9px;accent-color:#60a5fa}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}section[hidden]{display:none}.pill{font-size:11px;border:1px solid #3b526e;padding:5px 8px;border-radius:20px}footer{padding:10px;color:#9baac0;text-align:center}a{color:#91caff}
-</style><header><div><h1>SNIPER <span class="muted">11.6</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
+</style><header><div><h1>SNIPER <span class="muted">11.7</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
 const tabs=['Главная','Обучение','Статистика','Система','GitHub'];let current=0,d={};const E=id=>document.getElementById(id);const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const fmt=v=>typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v??'—';const acc=(w,l)=>w+l?100*w/(w+l):null;const pct=v=>v==null?'—':fmt(v)+'%';const tile=(k,v,cls='')=>'<div class="tile"><small>'+esc(k)+'</small><strong class="'+cls+'">'+esc(fmt(v))+'</strong></div>';const grid=(...v)=>'<div class="grid">'+v.join('')+'</div>';const line=(k,v)=>'<div class="line"><span class="muted">'+esc(k)+'</span><span>'+esc(fmt(v))+'</span></div>';const panel=(t,v)=>'<div class="panel"><h2>'+esc(t)+'</h2>'+v+'</div>';const bar=(n,m)=>'<progress value="'+Number(n||0)+'" max="'+Math.max(1,Number(m||1))+'"></progress>';const sign=v=>v>0?'good':v<0?'bad':'';const details=(id,t,v)=>'<details id="'+id+'"><summary>'+esc(t)+'</summary>'+v+'</details>';const record=m=>[m.wins||0,m.losses||0,m.draws||0].join(' / ');const temp=k=>{let a=(d.thermal_sensors||[]).filter(v=>v.kind===k).map(v=>v.celsius);return a.length?fmt(Math.max(...a))+' °C':'—'};
 E('nav').innerHTML=tabs.map((t,i)=>'<button data-tab="'+i+'">'+t+'</button>').join('');E('nav').onclick=e=>{if(e.target.dataset.tab!==undefined){current=Number(e.target.dataset.tab);render()}};
 function render(){let opened=[...document.querySelectorAll('details[open]')].map(e=>e.id);let w=d.wins||0,l=d.losses||0,lw=d.live_wins||0,ll=d.live_losses||0;let state=d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'Ожидание';let pages=[
