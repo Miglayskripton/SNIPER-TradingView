@@ -402,12 +402,15 @@ def lab_shadow(db,results):
     db.execute('CREATE TABLE IF NOT EXISTS lab_models(id TEXT PRIMARY KEY, data TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS lab_trials(id TEXT,t INTEGER,price REAL,p REAL,outcome INTEGER,PRIMARY KEY(id,t))')
     db.execute('CREATE TABLE IF NOT EXISTS lab_observations(id TEXT,t INTEGER,p REAL,reason TEXT,PRIMARY KEY(id,t))')
+    db.execute('CREATE TABLE IF NOT EXISTS lab_scores(id TEXT,t INTEGER,price REAL,p REAL,outcome INTEGER,PRIMARY KEY(id,t))')
     for v in results:
         if not v.get('accepted') or not v.get('weights'): continue
         key=str(v['kind'])+':'+str(v['rate'])+':'+str(v['threshold'])
         if db.execute('SELECT 1 FROM lab_models WHERE id=?',(key,)).fetchone(): continue
         if db.execute('SELECT count(*) FROM lab_models').fetchone()[0]>=24:
             weakest=db.execute('SELECT m.id FROM lab_models m JOIN lab_trials t ON m.id=t.id GROUP BY m.id HAVING sum(CASE WHEN t.outcome IN (1,-1) THEN 1 ELSE 0 END)>=50 AND sum(CASE WHEN t.outcome IS NULL THEN 1 ELSE 0 END)=0 AND sum(CASE WHEN t.outcome=1 THEN .8 WHEN t.outcome=-1 THEN -1 ELSE 0 END)<0 ORDER BY sum(CASE WHEN t.outcome=1 THEN .8 WHEN t.outcome=-1 THEN -1 ELSE 0 END) LIMIT 1').fetchone()
+            if not weakest:
+                weakest=db.execute('SELECT m.id FROM lab_models m JOIN lab_scores s ON m.id=s.id WHERE NOT EXISTS (SELECT 1 FROM lab_trials t WHERE t.id=m.id AND t.outcome IS NULL) GROUP BY m.id HAVING count(CASE WHEN s.outcome IN (1,-1) THEN 1 END)>=100 AND sum(CASE WHEN s.outcome IN (1,-1) AND ((s.p>.5 AND s.outcome=1) OR (s.p<.5 AND s.outcome=-1)) THEN 1 ELSE 0 END)*1.0/count(CASE WHEN s.outcome IN (1,-1) THEN 1 END)<.5 ORDER BY avg(CASE WHEN s.outcome IN (1,-1) THEN (s.p-(s.outcome=1))*(s.p-(s.outcome=1)) END) DESC LIMIT 1').fetchone()
             if not weakest: continue
             db.execute('DELETE FROM lab_models WHERE id=?',weakest)
         db.execute('INSERT OR IGNORE INTO lab_models VALUES (?,?)',(key,json.dumps(v)))
@@ -428,25 +431,35 @@ def lab_shadow_worker():
                     outcome=2 if target is None else 0 if target[0]==entry else 1 if (target[0]>entry)==(p>.5) else -1
                     db.execute('UPDATE lab_trials SET outcome=? WHERE id=? AND t=?',(outcome,key,old))
                 last=db.execute('SELECT max(t) FROM lab_trials WHERE id=?',(key,)).fetchone()[0]
+                for old,entry in db.execute('SELECT t,price FROM lab_scores WHERE id=? AND outcome IS NULL AND t+180<=?',(key,t)).fetchall():
+                    target=db.execute('SELECT c FROM candles WHERE t=?',(old+180,)).fetchone()
+                    outcome=2 if target is None else 1 if target[0]>entry else -1 if target[0]<entry else 0
+                    db.execute('UPDATE lab_scores SET outcome=? WHERE id=? AND t=?',(outcome,key,old))
                 reason='ожидание новой свечи'; p=None
-                if t>v['trained_until'] and t-rows[0][0]==3600 and (last is None or t-last>=180) and time.time()-t<360:
+                if t>v['trained_until'] and t-rows[0][0]==3600 and 0<=time.time()-t<180:
                     reason='ниже порога'
                     x=lab_vector(rows,v['kind'],60)
                     regime=str(int(abs(x[5])>.5))
                     w=v['regimes'].get(regime,v['weights']) if v['kind']%4>=2 else v['weights']
                     p=predict(w,x)
-                    if abs(p-.5)>=v['threshold']-.5:
+                    db.execute('INSERT OR IGNORE INTO lab_scores VALUES (?,?,?,?,NULL)',(key,t,price,p))
+                    if (last is None or t-last>=180) and abs(p-.5)>=v['threshold']-.5:
                         db.execute('INSERT OR IGNORE INTO lab_trials VALUES (?,?,?,?,NULL)',(key,t,price,p))
                         reason='сигнал'
                 elif t-rows[0][0]!=3600: reason='разрыв свечей'
-                elif time.time()-t>=360: reason='устаревшие данные'
+                elif time.time()-t>=180: reason='устаревшие данные'
                 elif last is not None and t-last<180: reason='ожидание экспирации'
                 db.execute('INSERT OR IGNORE INTO lab_observations VALUES (?,?,?,?)',(key,t,p,reason))
                 counts=dict(db.execute('SELECT outcome,count(*) FROM lab_trials WHERE id=? GROUP BY outcome',(key,)).fetchall())
                 wins=counts.get(1,0);losses=counts.get(-1,0)
                 obs=dict(db.execute('SELECT reason,count(*) FROM lab_observations WHERE id=? GROUP BY reason',(key,)).fetchall())
-                summary.append(dict(id=key,wins=wins,losses=losses,draws=counts.get(0,0),pending=counts.get(None,0),net=round(.8*wins-losses,2),reason=reason,probability=p,observations=obs,feed_age=round(time.time()-t)))
+                scored=db.execute('SELECT p,outcome FROM lab_scores WHERE id=? AND outcome IN (1,-1)',(key,)).fetchall()
+                correct=sum((p>.5)==(o==1) for p,o in scored if p!=.5)
+                n=len(scored)
+                brier=sum((p-float(o==1))**2 for p,o in scored)/n if n else None
+                summary.append(dict(scored=n,correct=correct,accuracy=round(100*correct/n,2) if n else None,brier=round(brier,5) if brier is not None else None,id=key,wins=wins,losses=losses,draws=counts.get(0,0),pending=counts.get(None,0),net=round(.8*wins-losses,2),reason=reason,probability=p,observations=obs,feed_age=round(time.time()-t)))
             db.commit()
+            summary.sort(key=lambda v:(v['scored']>=100,v['scored']>=20,-v['brier'] if v['brier'] is not None else -1),reverse=True)
             with LOCK: STATE['lab_shadow']=summary
         except Exception as e:
             db.rollback()
@@ -497,12 +510,12 @@ def autonomous_worker():
             analysis=dict(no_selection=sum(v.get('threshold') is None for v in results),failed_control=sum(v.get('threshold') is not None and not v.get('accepted') for v in results),passed=sum(bool(v.get('accepted')) for v in results))
             report=dict(cycle=cycle,last=latest,complete=complete,results=results,accepted=analysis['passed'],created=int(time.time()),total=total,elapsed=elapsed,analysis=analysis,comparison=comparison)
             with LOCK: STATE['auto_analysis']=analysis
-            report.update(online=online,version='11.5')
+            report.update(online=online,version='11.6')
             with memory.open('a') as f: f.write(json.dumps(report)+'\n')
             with LOCK: STATE.update(fast_running=False,fast_results=results,auto_accepted=report['accepted'])
             if complete: last=latest
             history=summarize_history(memory)
-            report.update(history=history,online=online,version='11.5',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''))
+            report.update(history=history,online=online,version='11.6',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''))
             with LOCK: STATE['lab_history']=history
             publish_report(report)
             time.sleep(5 if complete else 180)
@@ -651,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body="""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SNIPER</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0b1018;color:#e8eef8;font:14px system-ui,sans-serif}main,header{max-width:760px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:21px;margin:0}small,.muted{color:#9baac0}h2{font-size:17px;margin:12px 0}nav{position:sticky;top:0;z-index:2;background:#101824;display:flex;justify-content:center;gap:3px;padding:7px 4px}button,a.action{font:inherit;color:#cbd8eb;background:#192538;border:0;border-radius:9px;padding:10px 6px;text-decoration:none;cursor:pointer}nav button{flex:1;max-width:150px;font-size:12px}button.active{background:#245c99;color:white}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile,details,.panel{background:#131e2c;border:1px solid #253247;border-radius:12px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}.tile strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}.good{color:#65dba5}.bad{color:#ff9292}.line{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #253247}.line span:last-child{text-align:right}progress{width:100%;height:9px;accent-color:#60a5fa}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}section[hidden]{display:none}.pill{font-size:11px;border:1px solid #3b526e;padding:5px 8px;border-radius:20px}footer{padding:10px;color:#9baac0;text-align:center}a{color:#91caff}
-</style><header><div><h1>SNIPER <span class="muted">11.5</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
+</style><header><div><h1>SNIPER <span class="muted">11.6</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
 const tabs=['Главная','Обучение','Статистика','Система','GitHub'];let current=0,d={};const E=id=>document.getElementById(id);const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const fmt=v=>typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v??'—';const acc=(w,l)=>w+l?100*w/(w+l):null;const pct=v=>v==null?'—':fmt(v)+'%';const tile=(k,v,cls='')=>'<div class="tile"><small>'+esc(k)+'</small><strong class="'+cls+'">'+esc(fmt(v))+'</strong></div>';const grid=(...v)=>'<div class="grid">'+v.join('')+'</div>';const line=(k,v)=>'<div class="line"><span class="muted">'+esc(k)+'</span><span>'+esc(fmt(v))+'</span></div>';const panel=(t,v)=>'<div class="panel"><h2>'+esc(t)+'</h2>'+v+'</div>';const bar=(n,m)=>'<progress value="'+Number(n||0)+'" max="'+Math.max(1,Number(m||1))+'"></progress>';const sign=v=>v>0?'good':v<0?'bad':'';const details=(id,t,v)=>'<details id="'+id+'"><summary>'+esc(t)+'</summary>'+v+'</details>';const record=m=>[m.wins||0,m.losses||0,m.draws||0].join(' / ');const temp=k=>{let a=(d.thermal_sensors||[]).filter(v=>v.kind===k).map(v=>v.celsius);return a.length?fmt(Math.max(...a))+' °C':'—'};
 E('nav').innerHTML=tabs.map((t,i)=>'<button data-tab="'+i+'">'+t+'</button>').join('');E('nav').onclick=e=>{if(e.target.dataset.tab!==undefined){current=Number(e.target.dataset.tab);render()}};
 function render(){let opened=[...document.querySelectorAll('details[open]')].map(e=>e.id);let w=d.wins||0,l=d.losses||0,lw=d.live_wins||0,ll=d.live_losses||0;let state=d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'Ожидание';let pages=[
