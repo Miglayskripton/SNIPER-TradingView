@@ -506,11 +506,80 @@ def lab_shadow_worker():
             with LOCK: STATE['lab_shadow_error']=str(e)
         time.sleep(2)
 
+def tick_demo_worker():
+    import websocket
+    db=sqlite3.connect(DB,timeout=30)
+    db.execute('CREATE TABLE IF NOT EXISTS tick_demo_v12(id TEXT,signal INTEGER,entry_t REAL,entry REAL,p REAL,trade INTEGER,exit_t REAL,exit REAL,outcome INTEGER,PRIMARY KEY(id,signal))')
+    db.commit()
+    while True:
+        ws=None
+        try:
+            ws=websocket.create_connection('wss://api.derivws.com/trading/v1/options/ws/public',timeout=30)
+            ws.send(json.dumps(dict(ticks='frxEURUSD',subscribe=1)))
+            last_epoch=0; last_signal=None; last_summary=0
+            candle=None
+            while True:
+                data=json.loads(ws.recv())
+                if data.get('error') or data.get('errors'): raise RuntimeError(str(data.get('error') or data.get('errors')))
+                tick=data.get('tick')
+                if not tick: continue
+                epoch=int(tick['epoch']); price=float(tick['quote']); now=time.time()
+                if epoch<last_epoch or abs(now-epoch)>10 or not math.isfinite(price) or price<=0: continue
+                last_epoch=epoch
+                minute=epoch//60*60
+                if candle is None: candle=[minute,price,price,price,price,False]
+                elif minute>candle[0]:
+                    t,o,h,l,c,complete=candle
+                    if complete and minute==t+60:
+                        db.execute('INSERT OR IGNORE INTO candles VALUES (?,?)',(t,c))
+                        db.execute('INSERT OR REPLACE INTO ohlc VALUES (?,?,?,?,?)',(t,o,h,l,c))
+                    candle=[minute,price,price,price,price,minute==t+60 and epoch-minute<=5]
+                elif minute==candle[0]:
+                    candle[2]=max(candle[2],price);candle[3]=min(candle[3],price);candle[4]=price
+                for key,signal,entry_t,entry in db.execute('SELECT id,signal,entry_t,entry FROM tick_demo_v12 WHERE outcome IS NULL AND entry_t+180<=?',(epoch,)).fetchall():
+                    outcome=2 if epoch-entry_t>190 else 1 if price>entry else -1 if price<entry else 0
+                    db.execute('UPDATE tick_demo_v12 SET exit_t=?,exit=?,outcome=? WHERE id=? AND signal=?',(epoch,price,outcome,key,signal))
+                if minute!=last_signal and epoch-minute<=10:
+                    rows=db.execute('SELECT a.t,a.c,b.o,b.h,b.l FROM candles a LEFT JOIN ohlc b ON a.t=b.t ORDER BY a.t DESC LIMIT 61').fetchall()[::-1]
+                    if len(rows)==61 and rows[-1][0]==minute-60 and rows[-1][0]-rows[0][0]==3600:
+                        last_signal=minute
+                        for key,raw in db.execute('SELECT id,data FROM lab_models').fetchall():
+                            v=json.loads(raw)
+                            if rows[-1][0]<=v['trained_until']: continue
+                            x=lab_vector(rows,v['kind'],60)
+                            w=v['regimes'].get(str(int(abs(x[5])>.5)),v['weights']) if v['kind']%4>=2 else v['weights']
+                            p=predict(w,x)
+                            busy=db.execute('SELECT 1 FROM tick_demo_v12 WHERE id=? AND trade=1 AND outcome IS NULL',(key,)).fetchone()
+                            trade=int(not busy and abs(p-.5)>=v['threshold']-.5)
+                            if time.time()-epoch<=10:
+                                db.execute('INSERT OR IGNORE INTO tick_demo_v12 VALUES (?,?,?,?,?,?,NULL,NULL,NULL)',(key,minute,epoch,price,p,trade))
+                db.commit()
+                if now-last_summary>=5:
+                    summary=[]
+                    for key, in db.execute('SELECT id FROM lab_models').fetchall():
+                        scored=db.execute('SELECT p,trade,outcome FROM tick_demo_v12 WHERE id=?',(key,)).fetchall()
+                        valid=[(p,tr,o) for p,tr,o in scored if o in (-1,1)]
+                        correct=sum((p>.5)==(o==1) for p,tr,o in valid if p!=.5)
+                        wins=sum(tr and p!=.5 and (p>.5)==(o==1) for p,tr,o in valid)
+                        losses=sum(tr and (p==.5 or (p>.5)!=(o==1)) for p,tr,o in valid)
+                        summary.append(dict(id=key,scored=len(valid),correct=correct,accuracy=round(100*correct/len(valid),2) if valid else None,wins=wins,losses=losses,net=round(.8*wins-losses,2),pending=sum(o is None for p,tr,o in scored),invalid=sum(o==2 for p,tr,o in scored)))
+                    with LOCK: STATE.update(tick_demo=summary,tick_epoch=epoch,tick_price=price,tick_age=round(now-epoch,2),tick_error='')
+                    last_summary=now
+        except Exception as e:
+            db.rollback()
+            with LOCK: STATE['tick_error']=str(e)
+            time.sleep(3)
+        finally:
+            if ws:
+                try: ws.close()
+                except Exception: pass
+
 def autonomous_worker():
     db=sqlite3.connect(DB,timeout=30)
     memory=ROOT/'evolution_reports.jsonl'
     lab_shadow(db,[])
     threading.Thread(target=lab_shadow_worker,daemon=True).start()
+    threading.Thread(target=tick_demo_worker,daemon=True).start()
     cycle=0; last=0
     if memory.exists():
         try:
@@ -550,12 +619,12 @@ def autonomous_worker():
             analysis=dict(no_selection=sum(v.get('threshold') is None for v in results),failed_control=sum(v.get('threshold') is not None and not v.get('accepted') for v in results),passed=sum(bool(v.get('accepted')) for v in results))
             report=dict(cycle=cycle,last=latest,complete=complete,results=results,accepted=analysis['passed'],created=int(time.time()),total=total,elapsed=elapsed,analysis=analysis,comparison=comparison)
             with LOCK: STATE['auto_analysis']=analysis
-            report.update(online=online,version='11.8')
+            report.update(online=online,version='12.0')
             with memory.open('a') as f: f.write(json.dumps(report)+'\n')
             with LOCK: STATE.update(fast_running=False,fast_results=results,auto_accepted=report['accepted'])
             if complete: last=latest
             history=summarize_history(memory)
-            report.update(history=history,online=online,version='11.8',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''),feed_closed_age=STATE.get('feed_closed_age'))
+            report.update(history=history,online=online,version='12.0',shadow=STATE.get('lab_shadow',[]),shadow_error=STATE.get('lab_shadow_error',''),feed_closed_age=STATE.get('feed_closed_age'),tick_demo=STATE.get('tick_demo',[]),tick_epoch=STATE.get('tick_epoch'),tick_age=STATE.get('tick_age'),tick_error=STATE.get('tick_error',''))
             with LOCK: STATE['lab_history']=history
             publish_report(report)
             time.sleep(5 if complete else 180)
@@ -704,11 +773,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body="""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SNIPER</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0b1018;color:#e8eef8;font:14px system-ui,sans-serif}main,header{max-width:760px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:21px;margin:0}small,.muted{color:#9baac0}h2{font-size:17px;margin:12px 0}nav{position:sticky;top:0;z-index:2;background:#101824;display:flex;justify-content:center;gap:3px;padding:7px 4px}button,a.action{font:inherit;color:#cbd8eb;background:#192538;border:0;border-radius:9px;padding:10px 6px;text-decoration:none;cursor:pointer}nav button{flex:1;max-width:150px;font-size:12px}button.active{background:#245c99;color:white}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile,details,.panel{background:#131e2c;border:1px solid #253247;border-radius:12px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}.tile strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}.good{color:#65dba5}.bad{color:#ff9292}.line{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #253247}.line span:last-child{text-align:right}progress{width:100%;height:9px;accent-color:#60a5fa}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}section[hidden]{display:none}.pill{font-size:11px;border:1px solid #3b526e;padding:5px 8px;border-radius:20px}footer{padding:10px;color:#9baac0;text-align:center}a{color:#91caff}
-</style><header><div><h1>SNIPER <span class="muted">11.8</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
+</style><header><div><h1>SNIPER <span class="muted">12.0</span></h1><small>EURUSD · 1 мин · прогноз 3 мин</small></div><span class="pill">ДЕМО</span></header><nav id="nav"></nav><main id="main"></main><div style="text-align:center"><a class="action" href="/status">Полный отчёт</a> <button id="copy">Скопировать отчёт</button></div><footer id="connection">Подключение...</footer><script>
 const tabs=['Главная','Обучение','Статистика','Система','GitHub'];let current=0,d={};const E=id=>document.getElementById(id);const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const fmt=v=>typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v??'—';const acc=(w,l)=>w+l?100*w/(w+l):null;const pct=v=>v==null?'—':fmt(v)+'%';const tile=(k,v,cls='')=>'<div class="tile"><small>'+esc(k)+'</small><strong class="'+cls+'">'+esc(fmt(v))+'</strong></div>';const grid=(...v)=>'<div class="grid">'+v.join('')+'</div>';const line=(k,v)=>'<div class="line"><span class="muted">'+esc(k)+'</span><span>'+esc(fmt(v))+'</span></div>';const panel=(t,v)=>'<div class="panel"><h2>'+esc(t)+'</h2>'+v+'</div>';const bar=(n,m)=>'<progress value="'+Number(n||0)+'" max="'+Math.max(1,Number(m||1))+'"></progress>';const sign=v=>v>0?'good':v<0?'bad':'';const details=(id,t,v)=>'<details id="'+id+'"><summary>'+esc(t)+'</summary>'+v+'</details>';const record=m=>[m.wins||0,m.losses||0,m.draws||0].join(' / ');const temp=k=>{let a=(d.thermal_sensors||[]).filter(v=>v.kind===k).map(v=>v.celsius);return a.length?fmt(Math.max(...a))+' °C':'—'};
 E('nav').innerHTML=tabs.map((t,i)=>'<button data-tab="'+i+'">'+t+'</button>').join('');E('nav').onclick=e=>{if(e.target.dataset.tab!==undefined){current=Number(e.target.dataset.tab);render()}};
 function render(){let opened=[...document.querySelectorAll('details[open]')].map(e=>e.id);let w=d.wins||0,l=d.losses||0,lw=d.live_wins||0,ll=d.live_losses||0;let state=d.fast_running?'Выполняется':d.fast_warning?'Прерван':d.fast_results?'Завершён':'Ожидание';let pages=[
-panel('Состояние',esc(d.status)+bar(d.progress,100))+grid(tile('Точность на истории',pct(acc(w,l))),tile('Итог на истории',d.net,sign(d.net)),tile('Онлайн точность',pct(acc(lw,ll))),tile('Свечей в памяти',d.candles))+panel('Самообучение',line('Поколение',d.generation)+line('Автоцикл',d.auto_cycle)+line('Проверено онлайн',(d.trial_count||0)+' / 300')+bar(d.trial_count,300)+line('Устойчивая модель',d.selected?'Отобрана':'Не найдена'))+'<a class="action" href="/export">Код для Goldwick</a>',
+panel('Состояние',esc(d.status)+bar(d.progress,100))+panel('Поток котировок V12',line('Цена',d.tick_price)+line('Задержка, сек',d.tick_age)+line('Ошибка',d.tick_error||'Нет')+line('Оценено прогнозов',(d.tick_demo||[]).reduce((a,m)=>a+m.scored,0)))+grid(tile('Точность на истории',pct(acc(w,l))),tile('Итог на истории',d.net,sign(d.net)),tile('Онлайн точность',pct(acc(lw,ll))),tile('Свечей в памяти',d.candles))+panel('Самообучение',line('Поколение',d.generation)+line('Автоцикл',d.auto_cycle)+line('Проверено онлайн',(d.trial_count||0)+' / 300')+bar(d.trial_count,300)+line('Устойчивая модель',d.selected?'Отобрана':'Не найдена'))+'<a class="action" href="/export">Код для Goldwick</a>',
 grid(tile('Автоцикл',d.auto_cycle),tile('Онлайн примеров',d.online_learned),tile('Прошли контроль',d.auto_accepted),tile('Обучающих примеров',d.learned))+panel('Исследование',line('Статус',state)+line('Тесты',(d.fast_done||0)+' / '+(d.fast_total||0))+bar(d.fast_done,d.fast_total)+line('Время, сек',d.fast_elapsed)+line('До нового цикла, рыночных сек',d.auto_wait)+line('Без отбора',d.auto_analysis?.no_selection)+line('Не прошли контроль',d.auto_analysis?.failed_control)+line('История кандидата',d.candidate_history)+line('Полные свечи OHLC',(d.ohlc_count||0)+' / '+(d.ohlc_total||0)))+details('experiments','Результаты экспериментов ('+(d.fast_results||[]).length+')',(d.fast_results||[]).map(m=>line('Модель '+(m.kind+1)+' · шаг '+m.rate,record(m)+' | '+fmt(m.net)+' | '+(m.accepted?'Прошла':'Не прошла'))).join('')),
 grid(tile('Победы онлайн',lw,'good'),tile('Поражения онлайн',ll,'bad'),tile('Кандидат онлайн',d.candidate_net,sign(d.candidate_net)),tile('База онлайн',d.base_net,sign(d.base_net)))+panel('Историческая проверка',Object.entries(d.historical_comparison||{}).map(([k,m])=>line(k==='base'?'База':'Кандидат',record(m)+' | итог '+fmt(m.net))).join('')+line('Победы / поражения / ничьи',record(d))+line('Ничьи онлайн',d.live_draws)+line('Порог',d.threshold))+details('research','Исторический тренажёр',(d.research||[]).filter(m=>m.wins+m.losses>=30).sort((a,b)=>b.net-a.net).slice(0,5).map(m=>line(m.name+' · '+m.threshold,pct(m.accuracy)+' | '+fmt(m.net))).join('')+line('Контроль',d.selected&&d.holdout?'Проведён':'Не проводился')),
 grid(tile('Процессор',temp('cpu')),tile('Аккумулятор',temp('battery')),tile('Графический чип',temp('gpu')),tile('Лимит процессов',d.max_workers))+panel('Производительность',line('Цель памяти','2048 МБ')+line('Память основного процесса, МБ',d.main_rss)+line('Процессы с результатом',d.fast_pids)+line('Время процессора, сек',d.fast_cpu)+line('Скорость, свечей/с',d.research_speed)+line('Предупреждение',d.fast_warning||'Нет'))+details('sensors','Все датчики ('+(d.thermal_sensors||[]).length+')',(d.thermal_sensors||[]).map(v=>line(v.name,fmt(v.celsius)+' °C')).join(''))+details('errors','Диагностика',Object.entries(d).filter(([k,v])=>k.includes('error')&&v).map(([k,v])=>line(k,v)).join('')||'Нет ошибок'),
