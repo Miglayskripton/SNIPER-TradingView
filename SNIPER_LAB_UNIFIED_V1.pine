@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V6.1 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V6.1", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V6.2 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V6.2", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -11,6 +11,7 @@ const string G_MAIN = "01. ГЛАВНЫЕ НАСТРОЙКИ"
 expirationBars = input.int(1, "Экспирация (свечей)", minval=1, maxval=60, group=G_MAIN)
 reverseExtra = input.float(10.0, "Дополнительный перевес для разворота", minval=0, maxval=30, group=G_MAIN)
 confirmBars = input.int(2, "Свечей для подтверждения смены решения", minval=1, maxval=5, group=G_MAIN)
+entryWindow = input.int(5, "Окно нового сигнала (сек.)", minval=1, maxval=30, group=G_MAIN)
 minimumVotes = input.int(3, "Минимум направленных подтверждений", minval=2, maxval=8, group=G_MAIN)
 decisionThreshold = input.float(35.0, "Минимальный перевес для решения", minval=15, maxval=90, step=1, group=G_MAIN)
 minimumAgreement = input.float(60.0, "Минимальное согласие (%)", minval=50, maxval=100, step=1, group=G_MAIN)
@@ -1257,13 +1258,16 @@ if barstate.isconfirmed
         stableDecision := 0
         expirationTime := na
     if stableDecision == 0
+        if na(time_close[1]) or time_close - time_close[1] != int(timeframe.in_seconds() * 1000)
+            pendingDecision := 0
+            pendingCount := 0
         candidate = v6Page ? v6Dir : rawDecision != 0 and lastDirection != 0 and rawDecision != lastDirection and math.abs(consensusScore) < math.min(100.0, decisionThreshold + reverseExtra) ? 0 : rawDecision
         if candidate == pendingDecision
             pendingCount := math.min(pendingCount + 1, confirmBars)
         else
             pendingDecision := candidate
             pendingCount := 1
-        if candidate != 0 and pendingCount >= (v6Page ? 1 : confirmBars)
+        if candidate != 0 and pendingCount >= confirmBars
             stableDecision := candidate
             if v6Page
                 v6LockedModel := v6Model
@@ -1292,7 +1296,8 @@ if barstate.isconfirmed
 
 remainingSeconds = na(expirationTime) ? 0 : int(math.max(0, math.ceil((expirationTime - (barstate.isrealtime ? timenow : time_close)) / 1000.0)))
 displayDecision = remainingSeconds > 0 ? stableDecision : 0
-decision = displayDecision == 1 ? "ПОКУПКА" : displayDecision == -1 ? "ПРОДАЖА" : "ОЖИДАНИЕ"
+freshEntry = displayDecision != 0 and not na(expirationTime) and remainingSeconds > int(timeframe.in_seconds()) * expirationBars - entryWindow
+decision = displayDecision == 1 ? (freshEntry ? "ПОКУПКА" : "ВВЕРХ · АКТИВЕН") : displayDecision == -1 ? (freshEntry ? "ПРОДАЖА" : "ВНИЗ · АКТИВЕН") : "ОЖИДАНИЕ"
 decisionColor = displayDecision == 1 ? color.lime : displayDecision == -1 ? color.red : color.orange
 displayScore = stableConsensusScore
 displayAgreement = stableAgreement
@@ -1329,7 +1334,7 @@ if barstate.islast
         shownModel=active6 ? v6LockedModel : v6ObservedModel
         modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 6.1",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 6.2",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
         f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
         f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","15 мод.",color.white)
@@ -2056,5 +2061,5 @@ plot(nearestDist, "14 DISTANCE (средние диапазоны)", display=dis
 
 alertcondition(not finalPage and confirmedBuyEvent, "SNIPER LAB: ПОКУПКА", "SNIPER LAB: направленные модели согласованно указывают вверх.")
 alertcondition(not finalPage and confirmedSellEvent, "SNIPER LAB: ПРОДАЖА", "SNIPER LAB: направленные модели согласованно указывают вниз.")
-alertcondition(not finalPage and confirmed and decision == "ОЖИДАНИЕ", "SNIPER LAB: ОЖИДАНИЕ", "SNIPER LAB: недостаточно согласованных подтверждений.")
+alertcondition(not finalPage and confirmed and displayDecision == 0, "SNIPER LAB: ОЖИДАНИЕ", "SNIPER LAB: недостаточно согласованных подтверждений.")
 alertcondition(not finalPage and confirmed and conflict, "SNIPER LAB: КОНФЛИКТ МОДЕЛЕЙ", "SNIPER LAB: активны противоположные направленные оценки.")
