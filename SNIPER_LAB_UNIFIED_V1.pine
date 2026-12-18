@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V6.3 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V6.3", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V7.0 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.0", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -1215,6 +1215,43 @@ if v6Page and finalM1 and barstate.isconfirmed
                     v6N:=n
                     v6Rate:=100*p
                     v6Quality:=quality
+// V7: independent rolling horizon evidence, evaluated only after maturity.
+v7Enabled = input.bool(true,"V7: фильтр 3–15 минут",group=G_MAIN)
+v7Min = input.int(30,"V7: минимум исходов горизонта",minval=10,maxval=200,group=G_MAIN)
+v7Agree = input.int(3,"V7: минимум согласных горизонтов",minval=1,maxval=13,group=G_MAIN)
+var array<int> v7W = array.new_int(26,0)
+var array<int> v7L = array.new_int(26,0)
+var int v7Up = 0
+var int v7Down = 0
+if v6Page and finalM1 and barstate.isconfirmed
+    v7Up := 0
+    v7Down := 0
+    for h=3 to 15
+        for rev=0 to 1
+            ix=(h-3)*2+rev
+            polarity=rev==0 ? 1 : -1
+            if bar_index>=h and time_close-time_close[h]==60000*h
+                result=rawDecision[h]*polarity*(close-close[h])
+                if result>0
+                    array.set(v7W,ix,array.get(v7W,ix)+1)
+                else if result<0
+                    array.set(v7L,ix,array.get(v7L,ix)+1)
+            if bar_index>=v6Window+h and time_close[v6Window]-time_close[v6Window+h]==60000*h
+                oldResult=rawDecision[v6Window+h]*polarity*(close[v6Window]-close[v6Window+h])
+                if oldResult>0
+                    array.set(v7W,ix,math.max(0,array.get(v7W,ix)-1))
+                else if oldResult<0
+                    array.set(v7L,ix,math.max(0,array.get(v7L,ix)-1))
+        w0=array.get(v7W,(h-3)*2)
+        l0=array.get(v7L,(h-3)*2)
+        w1=array.get(v7W,(h-3)*2+1)
+        l1=array.get(v7L,(h-3)*2+1)
+        direct=w0+l0>=v7Min and w0*finalPayout/100-l0>0
+        reverse=w1+l1>=v7Min and w1*finalPayout/100-l1>0
+        direction=direct and not reverse ? rawDecision : reverse and not direct ? -rawDecision : 0
+        v7Up+=direction==1 ? 1 : 0
+        v7Down+=direction==-1 ? 1 : 0
+v7Pass=v6Dir==1 ? v7Up>=v7Agree and v7Up>v7Down : v6Dir==-1 ? v7Down>=v7Agree and v7Down>v7Up : false
 var int v6LockedModel = -1
 var int v6LockedQuality = 0
 var int v6LockedN = 0
@@ -1284,7 +1321,7 @@ if barstate.isconfirmed
         if na(time_close[1]) or time_close - time_close[1] != int(timeframe.in_seconds() * 1000)
             pendingDecision := 0
             pendingCount := 0
-        candidate = v6Page ? v6Dir : rawDecision != 0 and lastDirection != 0 and rawDecision != lastDirection and math.abs(consensusScore) < math.min(100.0, decisionThreshold + reverseExtra) ? 0 : rawDecision
+        candidate = v6Page ? (v7Enabled and not v7Pass ? 0 : v6Dir) : rawDecision != 0 and lastDirection != 0 and rawDecision != lastDirection and math.abs(consensusScore) < math.min(100.0, decisionThreshold + reverseExtra) ? 0 : rawDecision
         if candidate == pendingDecision
             pendingCount := math.min(pendingCount + 1, confirmBars)
         else
@@ -1357,10 +1394,10 @@ if barstate.islast
         shownModel=active6 ? v6LockedModel : v6ObservedModel
         modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 6.3",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 7.0",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
         f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
-        f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","15 мод.",color.white)
+        f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","Дл. "+str.tostring(v7Up)+"/"+str.tostring(v7Down),color.white)
         f_module_cell(panel,4,"ПАМЯТЬ",active6 ? str.tostring(v6LockedRate,"#.0")+"%" : v6ObservedModel>=0 ? str.tostring(v6ObservedRate,"#.0")+"%" : "—",active6 ? "N "+str.tostring(v6LockedN) : "N "+str.tostring(v6ObservedN),color.white)
         f_module_cell(panel,5,"ПРОГНОЗЫ",str.tostring(wins+losses+draws),str.tostring(wins)+"/"+str.tostring(losses),color.white)
         f_module_cell(panel,6,"ТОЧНОСТЬ",wins+losses>0 ? str.tostring(100.0*wins/(wins+losses),"#.0")+"%" : "—","Безуб. "+str.tostring(finalBreakEven,"#.0")+"%",color.white)
