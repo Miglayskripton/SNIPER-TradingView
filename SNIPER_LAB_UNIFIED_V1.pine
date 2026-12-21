@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V7.2 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.2", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V7.3 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.3", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -1217,15 +1217,15 @@ if v6Page and finalM1 and barstate.isconfirmed
                     v6N:=n
                     v6Rate:=100*p
                     v6Quality:=quality
-// V7.2: 3 distinct regime-aware models x 13 horizons.
+// V7.3: 3 regime-aware models x 2 polarities x 13 horizons.
+// Reverse outcomes reuse the direct counters with wins/losses swapped; ties unchanged.
 // Train on older settled outcomes; recent window is a separate admission check.
 // Embargo h bars between the two windows. Samples within each window can overlap.
 v7Enabled = input.bool(true,"V7: фильтр 3–15 минут",group=G_MAIN)
 v7Min = input.int(30,"V7: минимум исходов обучения",minval=10,maxval=200,group=G_MAIN)
 v72CheckMin = input.int(12,"V7: минимум исходов проверки",minval=5,maxval=100,group=G_MAIN)
-v7Agree = input.int(3,"V7: минимум согласных горизонтов",minval=1,maxval=13,group=G_MAIN)
-v7BandsMin = input.int(2,"V7: минимум согласных групп",minval=1,maxval=3,group=G_MAIN)
-v72View = input.string("Авто","V7: модель в отчёте",options=["Авто","Тренд","Импульс","Разворот"],group=G_MAIN)
+v73MinWeight = input.float(0.1,"V7: минимум взвешенного перевеса (п.п.)",minval=0.0,maxval=10.0,step=0.1,group=G_MAIN)
+v72View = input.string("Авто","V7: модель в отчёте",options=["Авто","Тренд","Импульс","Разворот","Тренд обр.","Импульс обр.","Разворот обр."],group=G_MAIN)
 v72TrendScore = vStructure+vMtf+vRegime+vEfficiency+vDistance
 v72ImpulseScore = vMomentum+vPressure+vDisplacement
 v72ReverseScore = vReversal+vExhaustion+vLiquidity
@@ -1245,6 +1245,7 @@ var array<int> v72CheckL = array.new_int(39,0)
 var array<int> v72Selected = array.new_int(13,-1)
 var array<int> v7Directions = array.new_int(13,0)
 var array<int> v7BandVotes = array.new_int(3,0)
+var array<float> v73BandWeight = array.new_float(3,0.0)
 var int v7Up = 0
 var int v7Down = 0
 f_v72_update(array<int> wa,array<int> la,int ix,float outcome,int delta) =>
@@ -1257,6 +1258,7 @@ if v6Page and finalM1 and barstate.isconfirmed
     v7Up := 0
     v7Down := 0
     array.fill(v7BandVotes,0)
+    array.fill(v73BandWeight,0.0)
     for h=3 to 15
         int bestModel=-1
         float bestScore=-1.0
@@ -1280,26 +1282,33 @@ if v6Page and finalM1 and barstate.isconfirmed
             tw=array.get(v72TrainW,ix)
             tl=array.get(v72TrainL,ix)
             tn=tw+tl
-            p=tn>0 ? float(tw)/tn : 0.0
-            // Sample-size penalty for ranking only, not a confidence claim.
-            score=tn>0 ? p-0.5/math.sqrt(tn) : -1.0
-            if tn>=v7Min and score>bestScore
-                bestScore:=score
-                bestModel:=m
+            // Rank direct and inverse only on older outcomes.
+            for rev=0 to 1
+                p=tn>0 ? float(rev==0 ? tw : tl)/tn : 0.0
+                score=tn>0 ? p-0.5/math.sqrt(tn) : -1.0
+                if tn>=v7Min and score>bestScore
+                    bestScore:=score
+                    bestModel:=m+3*rev
         array.set(v72Selected,h-3,bestModel)
         int direction=0
+        float weight=0.0
         if bestModel>=0 and bar_index>=v6Window+h
-            ix=(h-3)*3+bestModel
-            tw=array.get(v72TrainW,ix)
-            tl=array.get(v72TrainL,ix)
-            cw=array.get(v72CheckW,ix)
-            cl=array.get(v72CheckL,ix)
+            baseModel=bestModel%3
+            inverse=bestModel>=3
+            ix=(h-3)*3+baseModel
+            tw=inverse ? array.get(v72TrainL,ix) : array.get(v72TrainW,ix)
+            tl=inverse ? array.get(v72TrainW,ix) : array.get(v72TrainL,ix)
+            cw=inverse ? array.get(v72CheckL,ix) : array.get(v72CheckW,ix)
+            cl=inverse ? array.get(v72CheckW,ix) : array.get(v72CheckL,ix)
             // No reselection using the check window.
             if tw*finalPayout/100-tl>0 and cw+cl>=v72CheckMin and cw*finalPayout/100-cl>0
-                direction:=bestModel==0 ? v72Trend : bestModel==1 ? v72Impulse : v72Reverse
+                baseDir=baseModel==0 ? v72Trend : baseModel==1 ? v72Impulse : v72Reverse
+                direction:=inverse ? -baseDir : baseDir
+                weight:=math.max(0.0,math.min(100.0*tw/(tw+tl),100.0*cw/(cw+cl))-finalBreakEven)
         array.set(v7Directions,h-3,direction)
         band=h<=5 ? 0 : h<=9 ? 1 : 2
         array.set(v7BandVotes,band,array.get(v7BandVotes,band)+direction)
+        array.set(v73BandWeight,band,array.get(v73BandWeight,band)+direction*weight)
         v7Up+=direction==1 ? 1 : 0
         v7Down+=direction==-1 ? 1 : 0
 v7BandUp=0
@@ -1308,7 +1317,9 @@ for b=0 to 2
     bv=array.get(v7BandVotes,b)
     v7BandUp+=bv>0 ? 1 : 0
     v7BandDown+=bv<0 ? 1 : 0
-v7Pass=v6Dir==1 ? v7Up>=v7Agree and v7Up>v7Down and v7BandUp>=v7BandsMin : v6Dir==-1 ? v7Down>=v7Agree and v7Down>v7Up and v7BandDown>=v7BandsMin : false
+// Fixed group-size normalization avoids treating adjacent horizons as independent evidence.
+v73Weight=(array.get(v73BandWeight,0)/3.0+array.get(v73BandWeight,1)/4.0+array.get(v73BandWeight,2)/6.0)/3.0
+v7Pass=v6Dir!=0 and v6Dir*v73Weight>0 and v6Dir*v73Weight>=v73MinWeight
 // Shadow M1 outcomes: same baseline before/after horizon filter, no entry confirmation.
 v72Base = v6Page and finalM1 and expirationBars==1 ? v6Dir : 0
 v72Filtered = v7Pass ? v72Base : 0
@@ -1471,10 +1482,10 @@ if barstate.islast
         shownModel=active6 ? v6LockedModel : v6ObservedModel
         modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 7.2",finalM1 and expirationBars==1 ? decision : "НУЖЕН M1 / 1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 7.3",finalM1 and expirationBars==1 ? decision : "НУЖЕН M1 / 1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
         f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
-        f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","Гр. "+str.tostring(v7BandUp)+"/"+str.tostring(v7BandDown),color.white)
+        f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","Вес "+str.tostring(v73Weight,"#.00"),color.white)
         f_module_cell(panel,4,"ПАМЯТЬ",active6 ? str.tostring(v6LockedRate,"#.0")+"%" : v6ObservedModel>=0 ? str.tostring(v6ObservedRate,"#.0")+"%" : "—",active6 ? "N "+str.tostring(v6LockedN) : "N "+str.tostring(v6ObservedN),color.white)
         f_module_cell(panel,5,"ПРОГНОЗЫ",str.tostring(wins+losses+draws),str.tostring(wins)+"/"+str.tostring(losses),color.white)
         f_module_cell(panel,6,"ТОЧНОСТЬ",wins+losses>0 ? str.tostring(100.0*wins/(wins+losses),"#.0")+"%" : "—","Безуб. "+str.tostring(finalBreakEven,"#.0")+"%",color.white)
@@ -1488,16 +1499,17 @@ if barstate.islast
         lastH=firstH==3 ? 9 : 15
         for h=firstH to lastH
             chosen=array.get(v72Selected,h-3)
-            m=v72View=="Тренд" ? 0 : v72View=="Импульс" ? 1 : v72View=="Разворот" ? 2 : chosen
+            m=v72View=="Тренд" ? 0 : v72View=="Импульс" ? 1 : v72View=="Разворот" ? 2 : v72View=="Тренд обр." ? 3 : v72View=="Импульс обр." ? 4 : v72View=="Разворот обр." ? 5 : chosen
             row=h-firstH+1
             if m>=0
-                ix=(h-3)*3+m
-                tw=array.get(v72TrainW,ix)
-                tn=tw+array.get(v72TrainL,ix)
-                cw=array.get(v72CheckW,ix)
-                cn=cw+array.get(v72CheckL,ix)
+                ix=(h-3)*3+m%3
+                inverse=m>=3
+                tw=inverse ? array.get(v72TrainL,ix) : array.get(v72TrainW,ix)
+                tn=array.get(v72TrainW,ix)+array.get(v72TrainL,ix)
+                cw=inverse ? array.get(v72CheckL,ix) : array.get(v72CheckW,ix)
+                cn=array.get(v72CheckW,ix)+array.get(v72CheckL,ix)
                 d=m==chosen ? array.get(v7Directions,h-3) : 0
-                modelName=m==0 ? "Т" : m==1 ? "И" : "Р"
+                modelName=(m%3==0 ? "Т" : m%3==1 ? "И" : "Р")+(inverse ? " О" : " П")
                 rates=(tn>0 ? str.tostring(100.0*tw/tn,"#.0") : "—")+"/"+(cn>0 ? str.tostring(100.0*cw/cn,"#.0") : "—")+"%"
                 table.cell(panel,0,row,str.tostring(h)+" / "+modelName,text_color=color.white,text_size=infoTextSize)
                 table.cell(panel,1,row,rates,text_color=color.white,text_size=infoTextSize)
@@ -1505,8 +1517,8 @@ if barstate.islast
             else
                 table.cell(panel,0,row,str.tostring(h)+" / —",text_color=color.silver,text_size=infoTextSize)
                 table.cell(panel,1,row,"Мало данных",text_color=color.silver,text_size=infoTextSize)
-        table.cell(panel,0,8,"ГРУППЫ",text_color=color.white,text_size=infoTextSize)
-        table.cell(panel,1,8,str.tostring(v7BandUp)+"/"+str.tostring(v7BandDown),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,0,8,"ВЕС (п.п.)",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,8,str.tostring(v73Weight,"#.00"),text_color=color.white,text_size=infoTextSize)
         table.cell(panel,2,8,v7Pass ? "ДОПУСК" : "—",text_color=color.orange,text_size=infoTextSize)
     if v72LocalPage
         f_module_cell(panel,0,"ПРОВЕРКА M1","ДЕМО","1 МИН",color.white)
