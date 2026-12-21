@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V7.0 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.0", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V7.1 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.1", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -20,7 +20,7 @@ showSignals = input.bool(false, "Показывать стрелки на гра
 
 const string G_INFO = "02. ИНФОРМАЦИОННОЕ МЕНЮ"
 showInfo = input.bool(true, "Показывать меню модулей", group=G_INFO)
-infoPage = input.string("ГЛАВНАЯ V6", "Страница меню", options=["ГЛАВНАЯ V6", "RAPID LAB", "PATTERN FORWARD", "PATTERN MEMORY", "DNA HYBRID", "DNA ADAPTIVE", "MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
+infoPage = input.string("ГЛАВНАЯ V7", "Страница меню", options=["ГЛАВНАЯ V7", "ГОРИЗОНТЫ 3–9", "ГОРИЗОНТЫ 10–15", "RAPID LAB", "PATTERN FORWARD", "PATTERN MEMORY", "DNA HYBRID", "DNA ADAPTIVE", "MARKET DNA", "FINAL 4.4", "FINAL 4.3", "FINAL TEST", "Микроструктура", "Оптимизатор", "1–5", "6–10", "11–15", "Статистика", "Эффективность 1", "Эффективность 2", "Эффективность 3", "Исследование", "Лаборатория", "Лаборатория M1", "Устойчивость", "Пары", "Качество", "Фильтры", "Адаптация"], group=G_INFO)
 infoSize = input.string("Очень мелкий", "Размер текста меню", options=["Очень мелкий", "Мелкий", "Средний"], group=G_INFO)
 showInfoPurpose = input.bool(true, "Показывать пояснения модулей", group=G_INFO)
 infoTextSize = infoSize == "Очень мелкий" ? size.tiny : infoSize == "Мелкий" ? size.small : size.normal
@@ -1125,7 +1125,8 @@ if (patternPage or pfFixed) and finalM1 and barstate.isconfirmed and pmAge>=-pmT
                             array.set(pmDir,model,up>dn ? 1 : -1)
 
 // V6: causal shadow evaluation, separate from legacy research.
-v6Page = infoPage == "ГЛАВНАЯ V6"
+v7StatsPage = infoPage == "ГОРИЗОНТЫ 3–9" or infoPage == "ГОРИЗОНТЫ 10–15"
+v6Page = infoPage == "ГЛАВНАЯ V7" or v7StatsPage
 v6Mode = input.string("Баланс демо","V6: допуск",options=["Баланс демо","Строгий"],group=G_MAIN)
 v6Min = input.int(40,"V6: минимум исходов модели",minval=20,maxval=200,group=G_MAIN)
 v6Window = input.int(600,"V6: память свечей",minval=200,maxval=1500,group=G_MAIN)
@@ -1221,11 +1222,15 @@ v7Min = input.int(30,"V7: минимум исходов горизонта",minv
 v7Agree = input.int(3,"V7: минимум согласных горизонтов",minval=1,maxval=13,group=G_MAIN)
 var array<int> v7W = array.new_int(26,0)
 var array<int> v7L = array.new_int(26,0)
+v7BandsMin = input.int(2,"V7: минимум согласных групп",minval=1,maxval=3,group=G_MAIN)
+var array<int> v7Directions = array.new_int(13,0)
+var array<int> v7BandVotes = array.new_int(3,0)
 var int v7Up = 0
 var int v7Down = 0
 if v6Page and finalM1 and barstate.isconfirmed
     v7Up := 0
     v7Down := 0
+    array.fill(v7BandVotes,0)
     for h=3 to 15
         for rev=0 to 1
             ix=(h-3)*2+rev
@@ -1249,9 +1254,18 @@ if v6Page and finalM1 and barstate.isconfirmed
         direct=w0+l0>=v7Min and w0*finalPayout/100-l0>0
         reverse=w1+l1>=v7Min and w1*finalPayout/100-l1>0
         direction=direct and not reverse ? rawDecision : reverse and not direct ? -rawDecision : 0
+        array.set(v7Directions,h-3,direction)
+        band=h<=5 ? 0 : h<=9 ? 1 : 2
+        array.set(v7BandVotes,band,array.get(v7BandVotes,band)+direction)
         v7Up+=direction==1 ? 1 : 0
         v7Down+=direction==-1 ? 1 : 0
-v7Pass=v6Dir==1 ? v7Up>=v7Agree and v7Up>v7Down : v6Dir==-1 ? v7Down>=v7Agree and v7Down>v7Up : false
+v7BandUp=0
+v7BandDown=0
+for b=0 to 2
+    bv=array.get(v7BandVotes,b)
+    v7BandUp+=bv>0 ? 1 : 0
+    v7BandDown+=bv<0 ? 1 : 0
+v7Pass=v6Dir==1 ? v7Up>=v7Agree and v7Up>v7Down and v7BandUp>=v7BandsMin : v6Dir==-1 ? v7Down>=v7Agree and v7Down>v7Up and v7BandDown>=v7BandsMin : false
 var int v6LockedModel = -1
 var int v6LockedQuality = 0
 var int v6LockedN = 0
@@ -1388,13 +1402,13 @@ if barstate.islast
         table.cell(panel, 0, 2, "ГОЛОСА В/Н", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 1, 2, str.tostring(displayBullVotes) + " / " + str.tostring(displayBearVotes), text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 2, str.tostring(displayActiveVotes) + " акт.", text_color=color.white, text_size=infoTextSize)
-    if v6Page
+    if v6Page and not v7StatsPage
         v6Names=array.from("CONSENSUS","MOM","PRESS","REV","EXH","STRUCT","LIQ","DISP","EFF","REG","MTF","DIST")
         active6=displayDecision!=0 and v6LockedModel>=0
         shownModel=active6 ? v6LockedModel : v6ObservedModel
         modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 7.0",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 7.1",finalM1 ? decision : "НУЖЕН M1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
         f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
         f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","Дл. "+str.tostring(v7Up)+"/"+str.tostring(v7Down),color.white)
@@ -1403,6 +1417,25 @@ if barstate.islast
         f_module_cell(panel,6,"ТОЧНОСТЬ",wins+losses>0 ? str.tostring(100.0*wins/(wins+losses),"#.0")+"%" : "—","Безуб. "+str.tostring(finalBreakEven,"#.0")+"%",color.white)
         f_module_cell(panel,7,"ИТОГ",str.tostring(net6,"#.0"),"Сер. "+str.tostring(worstLossStreak)+" · "+str.tostring(100.0*(wins+losses+draws)/math.max(1,v6Covered),"#.0")+"%",net6>0 ? color.lime : net6<0 ? color.red : color.silver)
         f_module_cell(panel,8,"СТАТУС",not finalM1 ? "M1" : bar_index<v6Window+expirationBars ? "ОБУЧЕНИЕ" : active6 ? "ПРОГНОЗ" : "ОЖИДАНИЕ",active6 ? "ДЕМО" : v6ObservedModel<0 ? "Мало данных" : "Нет допуска",color.orange)
+    if v7StatsPage
+        table.cell(panel,0,0,"МИН / N",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,0,"ПРЯМ / ОБР",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,0,"НАПР.",text_color=color.white,text_size=infoTextSize)
+        firstH=infoPage=="ГОРИЗОНТЫ 3–9" ? 3 : 10
+        lastH=firstH==3 ? 9 : 15
+        for h=firstH to lastH
+            ix=(h-3)*2
+            w=array.get(v7W,ix)
+            l=array.get(v7L,ix)
+            n=w+l
+            d=array.get(v7Directions,h-3)
+            row=h-firstH+1
+            table.cell(panel,0,row,str.tostring(h)+" / "+str.tostring(n),text_color=color.white,text_size=infoTextSize)
+            table.cell(panel,1,row,n>0 ? str.tostring(100.0*w/n,"#.0")+"/"+str.tostring(100.0*l/n,"#.0")+"%" : "—",text_color=color.white,text_size=infoTextSize)
+            table.cell(panel,2,row,d==1 ? "ВВЕРХ" : d==-1 ? "ВНИЗ" : "—",text_color=d==1 ? color.lime : d==-1 ? color.red : color.silver,text_size=infoTextSize)
+        table.cell(panel,0,8,"ГРУППЫ",text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,1,8,str.tostring(v7BandUp)+"/"+str.tostring(v7BandDown),text_color=color.white,text_size=infoTextSize)
+        table.cell(panel,2,8,v7Pass ? "ДОПУСК" : "—",text_color=color.orange,text_size=infoTextSize)
     if showInfo and infoPage == "Статистика"
         completed = wins + losses + draws
         winRate = wins + losses > 0 ? str.tostring(100.0 * wins / (wins + losses), "#.0") + "%" : "—"
