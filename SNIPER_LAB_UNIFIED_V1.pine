@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V7.4 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.4", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V7.5 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.5", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -148,13 +148,15 @@ upperOver = failedUp ? f_clamp((high - priorHigh) / span, 0.0, 1.0) : 0.0
 lowerOver = failedDown ? f_clamp((priorLow - low) / span, 0.0, 1.0) : 0.0
 bearEvidence = 0.38 * upperReject + 0.22 * math.max(0.0, -closeLocation) + (failedUp ? 0.28 + 0.12 * upperOver : 0.0)
 bullEvidence = 0.38 * lowerReject + 0.22 * math.max(0.0, closeLocation) + (failedDown ? 0.28 + 0.12 * lowerOver : 0.0)
-rawReversal = f_clamp((bullEvidence - bearEvidence) * 100.0, -100.0, 100.0)
+bullReject = failedDown or (lowerReject >= 0.5 and closeLocation >= 0.2)
+bearReject = failedUp or (upperReject >= 0.5 and closeLocation <= -0.2)
+rawReversal = bullReject == bearReject ? 0.0 : f_clamp(((bullReject ? bullEvidence : 0.0) - (bearReject ? bearEvidence : 0.0)) * 100.0, -100.0, 100.0)
 var float reversalMemory = 0.0
 previousReversal = nz(reversalMemory[1], 0.0)
 reversalRetention = previousReversal == 0 or rawReversal * previousReversal >= 0 ? 0.48 : 0.22
 reversalMemory := previousReversal * reversalRetention + rawReversal * (1.0 - reversalRetention)
 reversalValue = f_clamp(reversalMemory, -100.0, 100.0)
-vReversal = reversalValue >= 25 ? 1 : reversalValue <= -25 ? -1 : 0
+vReversal = bullReject and not bearReject and reversalValue >= 25 ? 1 : bearReject and not bullReject and reversalValue <= -25 ? -1 : 0
 sReversal = vReversal == 1 ? "ОТБОЙ ВВЕРХ" : vReversal == -1 ? "ОТБОЙ ВНИЗ" : "НЕТ ОТБОЯ"
 sReversal += " " + str.tostring(reversalValue, "#")
 
@@ -207,8 +209,9 @@ sStructure = not haveStruct ? "СБОР ДАННЫХ" : structureScore == 100 ? 
 // ─────────────────────────────────────────────────────────────
 // 07 LIQUIDITY — равные уровни и захват ликвидности
 // ─────────────────────────────────────────────────────────────
-liqTolerance = close * 0.0004
-sweepDistance = close * 0.0001
+liqBase = ta.sma(span[1], baseWindow)
+liqTolerance = math.max(syminfo.mintick * 2, nz(liqBase, span) * 0.35)
+sweepDistance = math.max(syminfo.mintick, nz(liqBase, span) * 0.20)
 var float lastLiqHigh = na
 var float priorLiqHigh = na
 var float lastLiqLow = na
@@ -231,8 +234,8 @@ sweepHigh = not na(highPivotBar) and bar_index > highPivotBar and high > lastLiq
 sweepLow = not na(lowPivotBar) and bar_index > lowPivotBar and low < lastLiqLow - sweepDistance and close > lastLiqLow
 equalHighPool = equalHighCount >= 2
 equalLowPool = equalLowCount >= 2
-vLiquidity = sweepLow ? 1 : sweepHigh ? -1 : 0
-sLiquidity = sweepHigh ? "ЗАХВАТ СВЕРХУ" : sweepLow ? "ЗАХВАТ СНИЗУ" : equalHighPool and equalLowPool ? "ДВА ПУЛА" : equalHighPool ? "ПУЛ МАКСИМУМОВ" : equalLowPool ? "ПУЛ МИНИМУМОВ" : "ЗАХВАТА НЕТ"
+vLiquidity = sweepLow == sweepHigh ? 0 : sweepLow ? 1 : -1
+sLiquidity = sweepHigh and sweepLow ? "ДВА ЗАХВАТА" : sweepHigh ? "ЗАХВАТ СВЕРХУ" : sweepLow ? "ЗАХВАТ СНИЗУ" : equalHighPool and equalLowPool ? "ДВА ПУЛА" : equalHighPool ? "ПУЛ МАКСИМУМОВ" : equalLowPool ? "ПУЛ МИНИМУМОВ" : "ЗАХВАТА НЕТ"
 
 // ─────────────────────────────────────────────────────────────
 // 08 DISPLACEMENT — резкое направленное смещение
@@ -269,11 +272,13 @@ effStep = close - close[1]
 effPath = ta.sma(math.abs(effStep), 12) * 12
 effNet = close - close[12]
 effRatio = effPath > 0 ? math.min(1.0, math.abs(effNet) / effPath) : 0.0
-effAligned = effNet > 0 ? (effStep > 0 ? 1.0 : 0.0) : effNet < 0 ? (effStep < 0 ? 1.0 : 0.0) : 0.0
-effAgreement = ta.sma(effAligned, 12) * 100.0
+effUpCount = math.sum(effStep > 0 ? 1.0 : 0.0, 12)
+effDownCount = math.sum(effStep < 0 ? 1.0 : 0.0, 12)
+effAgreement = (effNet > 0 ? effUpCount : effNet < 0 ? effDownCount : 0.0) / 12.0 * 100.0
 effScore = effRatio * 70.0 + effAgreement * 0.30
 effMovePct = close[12] != 0 ? math.abs(effNet) / math.abs(close[12]) * 100.0 : 0.0
-effActive = not na(effPath) and effMovePct >= 0.08 and effScore >= 55
+effRangeBase = ta.sma(span, 12)
+effActive = not na(effNet) and not na(effRangeBase) and math.abs(effNet) >= 1.5 * effRangeBase and effScore >= 55
 vEfficiency = effActive ? (effNet > 0 ? 1 : effNet < 0 ? -1 : 0) : 0
 sEfficiency = not effActive ? "НЕЭФФЕКТИВНО" : effScore >= 75 ? "ВЫСОКАЯ" : "ЭФФЕКТИВНО"
 sEfficiency += " " + str.tostring(effScore, "#")
@@ -290,7 +295,7 @@ regPriorRange = regCurrentRange[regWindow]
 regVolRatio = regPriorRange > 0 ? regCurrentRange / regPriorRange : na
 regMovePct = close[regWindow] != 0 ? math.abs(regNet) / math.abs(close[regWindow]) * 100.0 : 0.0
 regHighVol = not na(regVolRatio) and regVolRatio >= 1.7
-regTrend = not na(regVolRatio) and regEfficiency >= 0.55 and regMovePct >= 0.05
+regTrend = not na(regVolRatio) and not na(regNet) and regEfficiency >= 0.55 and math.abs(regNet) >= 2.0 * regCurrentRange
 regRange = not na(regVolRatio) and regEfficiency <= 0.25 and not regHighVol
 vRegime = regTrend ? (regNet > 0 ? 1 : -1) : 0
 sRegime = na(regVolRatio) ? "СБОР ДАННЫХ" : regHighVol ? "ВЫСОКАЯ ВОЛАТИЛЬНОСТЬ" : regTrend ? (regNet > 0 ? "ВОСХОДЯЩИЙ ТРЕНД" : "НИСХОДЯЩИЙ ТРЕНД") : regRange ? "БОКОВОЙ РЫНОК" : regVolRatio <= 0.7 ? "НИЗКАЯ АКТИВНОСТЬ" : "ПЕРЕХОДНЫЙ РЕЖИМ"
@@ -302,13 +307,17 @@ f_mtf_direction() =>
     float mtfNet = close - close[8]
     float mtfPath = math.sum(math.abs(close - close[1]), 8)
     float mtfEff = mtfPath > 0 ? math.abs(mtfNet) / mtfPath : 0.0
-    float mtfPct = close[8] != 0 ? math.abs(mtfNet) / math.abs(close[8]) * 100.0 : 0.0
-    int mtfDir = mtfEff >= 0.35 and mtfPct >= 0.02 ? (mtfNet > 0 ? 1 : mtfNet < 0 ? -1 : 0) : 0
+    float mtfRange = ta.sma(high - low, 8)
+    int mtfDir = not na(mtfNet) and not na(mtfRange) and mtfRange > 0 and mtfEff >= 0.35 and math.abs(mtfNet) >= mtfRange ? (mtfNet > 0 ? 1 : mtfNet < 0 ? -1 : 0) : 0
     mtfDir[1]
-mtf1 = request.security(syminfo.tickerid, tf1, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
-mtf2 = request.security(syminfo.tickerid, tf2, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
-mtf3 = request.security(syminfo.tickerid, tf3, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
-mtf4 = request.security(syminfo.tickerid, tf4, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+mtf1Raw = request.security(syminfo.tickerid, tf1, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+mtf1 = timeframe.in_seconds(tf1) > timeframe.in_seconds() ? nz(mtf1Raw, 0) : 0
+mtf2Raw = request.security(syminfo.tickerid, tf2, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+mtf2 = timeframe.in_seconds(tf2) > timeframe.in_seconds() ? nz(mtf2Raw, 0) : 0
+mtf3Raw = request.security(syminfo.tickerid, tf3, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+mtf3 = timeframe.in_seconds(tf3) > timeframe.in_seconds() ? nz(mtf3Raw, 0) : 0
+mtf4Raw = request.security(syminfo.tickerid, tf4, f_mtf_direction(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+mtf4 = timeframe.in_seconds(tf4) > timeframe.in_seconds() ? nz(mtf4Raw, 0) : 0
 mtfBull = (mtf1 == 1 ? 1 : 0) + (mtf2 == 1 ? 1 : 0) + (mtf3 == 1 ? 1 : 0) + (mtf4 == 1 ? 1 : 0)
 mtfBear = (mtf1 == -1 ? 1 : 0) + (mtf2 == -1 ? 1 : 0) + (mtf3 == -1 ? 1 : 0) + (mtf4 == -1 ? 1 : 0)
 vMtf = mtfBull >= 3 ? 1 : mtfBear >= 3 ? -1 : 0
@@ -323,7 +332,7 @@ anomBodyBase = ta.sma(math.abs(close[1] - open[1]), anomWindow)
 anomGapBase = ta.sma(math.abs(open[1] - close[2]), anomWindow)
 anomRangeRatio = anomRangeBase > 0 ? span / anomRangeBase : 0.0
 anomBodyRatio = anomBodyBase > 0 ? math.abs(close - open) / anomBodyBase : 0.0
-anomGapRatio = anomGapBase > 0 ? math.abs(open - close[1]) / anomGapBase : 0.0
+anomGapRatio = not na(anomGapBase) ? math.abs(open - close[1]) / math.max(anomGapBase, syminfo.mintick) : 0.0
 anomRangeScore = f_clamp((anomRangeRatio - 1.0) / 1.0, 0.0, 1.0) * 100.0
 anomBodyScore = f_clamp((anomBodyRatio - 1.0) / 1.2, 0.0, 1.0) * 100.0
 anomGapScore = f_clamp((anomGapRatio - 1.0) / 0.8, 0.0, 1.0) * 100.0
@@ -351,9 +360,9 @@ sDistance += na(nearestDist) ? "" : " " + str.tostring(nearestDist, "#.0") + "x"
 // ─────────────────────────────────────────────────────────────
 // 15 CONSENSUS — итоговый анализ направленных моделей
 // ─────────────────────────────────────────────────────────────
-activeVotes = (vMomentum != 0 ? 1 : 0) + (vPressure != 0 ? 1 : 0) + (vReversal != 0 ? 1 : 0) + (vExhaustion != 0 ? 1 : 0) + (vStructure != 0 ? 1 : 0) + (vLiquidity != 0 ? 1 : 0) + (vDisplacement != 0 ? 1 : 0) + (vEfficiency != 0 ? 1 : 0) + (vRegime != 0 ? 1 : 0) + (vMtf != 0 ? 1 : 0) + (vDistance != 0 ? 1 : 0)
-bullVotes = (vMomentum == 1 ? 1 : 0) + (vPressure == 1 ? 1 : 0) + (vReversal == 1 ? 1 : 0) + (vExhaustion == 1 ? 1 : 0) + (vStructure == 1 ? 1 : 0) + (vLiquidity == 1 ? 1 : 0) + (vDisplacement == 1 ? 1 : 0) + (vEfficiency == 1 ? 1 : 0) + (vRegime == 1 ? 1 : 0) + (vMtf == 1 ? 1 : 0) + (vDistance == 1 ? 1 : 0)
-bearVotes = (vMomentum == -1 ? 1 : 0) + (vPressure == -1 ? 1 : 0) + (vReversal == -1 ? 1 : 0) + (vExhaustion == -1 ? 1 : 0) + (vStructure == -1 ? 1 : 0) + (vLiquidity == -1 ? 1 : 0) + (vDisplacement == -1 ? 1 : 0) + (vEfficiency == -1 ? 1 : 0) + (vRegime == -1 ? 1 : 0) + (vMtf == -1 ? 1 : 0) + (vDistance == -1 ? 1 : 0)
+activeVotes = (vMomentum != 0 ? 1 : 0) + (vPressure != 0 ? 1 : 0) + (vReversal != 0 ? 1 : 0) + (vStructure != 0 ? 1 : 0) + (vLiquidity != 0 ? 1 : 0) + (vDisplacement != 0 ? 1 : 0) + (vEfficiency != 0 ? 1 : 0) + (vMtf != 0 ? 1 : 0)
+bullVotes = (vMomentum == 1 ? 1 : 0) + (vPressure == 1 ? 1 : 0) + (vReversal == 1 ? 1 : 0) + (vStructure == 1 ? 1 : 0) + (vLiquidity == 1 ? 1 : 0) + (vDisplacement == 1 ? 1 : 0) + (vEfficiency == 1 ? 1 : 0) + (vMtf == 1 ? 1 : 0)
+bearVotes = (vMomentum == -1 ? 1 : 0) + (vPressure == -1 ? 1 : 0) + (vReversal == -1 ? 1 : 0) + (vStructure == -1 ? 1 : 0) + (vLiquidity == -1 ? 1 : 0) + (vDisplacement == -1 ? 1 : 0) + (vEfficiency == -1 ? 1 : 0) + (vMtf == -1 ? 1 : 0)
 consensusScore = activeVotes > 0 ? 100.0 * (bullVotes - bearVotes) / activeVotes : 0.0
 agreement = activeVotes > 0 ? 100.0 * math.max(bullVotes, bearVotes) / activeVotes : 0.0
 conflict = bullVotes > 0 and bearVotes > 0
@@ -1139,7 +1148,8 @@ var array<int> v63RecentW = array.new_int(72,0)
 var array<int> v63RecentL = array.new_int(72,0)
 v63Recent = int(math.floor(v6Window / 3))
 v63Min = input.int(15,"V6: минимум свежих исходов",minval=5,maxval=100,group=G_MAIN)
-v6Votes = array.from(rawDecision,vMomentum,vPressure,vReversal,vExhaustion,vStructure,vLiquidity,vDisplacement,vEfficiency,vRegime,vMtf,vDistance)
+// Context-only modules remain in individual reports, not in the active V7 selector.
+v6Votes = array.from(rawDecision,vMomentum,vPressure,vReversal,0,vStructure,vLiquidity,vDisplacement,vEfficiency,0,vMtf,0)
 int v6Dir = 0
 int v6Model = -1
 float v6Best = -1.0
@@ -1198,7 +1208,7 @@ if v6Page and finalM1 and barstate.isconfirmed
                 lower=n>0 ? (p+z*z/(2*n)-z*math.sqrt((p*(1-p)+z*z/(4*n))/n))/(1+z*z/n) : 0.0
                 d=array.get(v6Votes,j)*(signIdx==0 ? 1 : -1)
                 edge=lower-finalBreakEven/100
-                if n>=v6Min and edge>v6Observed
+                if j!=4 and j!=9 and j!=11 and n>=v6Min and edge>v6Observed
                     v6Observed:=edge
                     v6ObservedModel:=j*2+signIdx
                     v6ObservedN:=n
@@ -1222,14 +1232,14 @@ if v6Page and finalM1 and barstate.isconfirmed
 // Reverse outcomes reuse the direct counters with wins/losses swapped; ties unchanged.
 // Train on older settled outcomes; recent window is a separate admission check.
 // Embargo h bars between the two windows. Samples within each window can overlap.
-v7Enabled = input.bool(true,"V7: фильтр 3–15 минут",group=G_MAIN)
+v7Enabled = input.bool(false,"V7: экспериментальный фильтр 3–15 минут",group=G_MAIN)
 v7Min = input.int(30,"V7: минимум исходов обучения",minval=10,maxval=200,group=G_MAIN)
 v72CheckMin = input.int(12,"V7: минимум исходов проверки",minval=5,maxval=100,group=G_MAIN)
 v73MinWeight = input.float(0.1,"V7: минимум взвешенного перевеса (п.п.)",minval=0.0,maxval=10.0,step=0.1,group=G_MAIN)
 v72View = input.string("Авто","V7: модель в отчёте",options=["Авто","Тренд","Импульс","Разворот","Тренд обр.","Импульс обр.","Разворот обр."],group=G_MAIN)
-v72TrendScore = vStructure+vMtf+vRegime+vEfficiency+vDistance
+v72TrendScore = vStructure+vMtf+vEfficiency
 v72ImpulseScore = vMomentum+vPressure+vDisplacement
-v72ReverseScore = vReversal+vExhaustion+vLiquidity
+v72ReverseScore = vReversal+vLiquidity
 v72Trend = not regRange and not anomalyActive and not compressionActive ? (v72TrendScore>=2 ? 1 : v72TrendScore<=-2 ? -1 : 0) : 0
 v72Impulse = not anomalyActive and not compressionActive ? (v72ImpulseScore>=2 ? 1 : v72ImpulseScore<=-2 ? -1 : 0) : 0
 v72Reverse = not regTrend and not anomalyActive ? (v72ReverseScore>=2 ? 1 : v72ReverseScore<=-2 ? -1 : 0) : 0
@@ -1287,7 +1297,7 @@ if v6Page and finalM1 and barstate.isconfirmed
             for rev=0 to 1
                 p=tn>0 ? float(rev==0 ? tw : tl)/tn : 0.0
                 score=tn>0 ? p-0.5/math.sqrt(tn) : -1.0
-                if tn>=v7Min and score>bestScore
+                if tn>=v7Min and array.get(v72CheckW,ix)+array.get(v72CheckL,ix)>=v72CheckMin and score>bestScore
                     bestScore:=score
                     bestModel:=m+3*rev
         array.set(v72Selected,h-3,bestModel)
@@ -1483,7 +1493,7 @@ if barstate.islast
         shownModel=active6 ? v6LockedModel : v6ObservedModel
         modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 7.4",finalM1 and expirationBars==1 ? decision : "НУЖЕН M1 / 1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 7.5",finalM1 and expirationBars==1 ? decision : "НУЖЕН M1 / 1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
         f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
         f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","Вес "+str.tostring(v73Weight,"#.00"),color.white)
@@ -1543,7 +1553,7 @@ if barstate.islast
     efficiencyPage = infoPage == "Эффективность 1" or infoPage == "Эффективность 2" or infoPage == "Эффективность 3"
     if showInfo and efficiencyPage
         table.cell(panel, 0, 3, "МОДУЛЬ", text_color=color.white, text_size=infoTextSize)
-        table.cell(panel, 1, 3, "ПРОГНОЗЫ", text_color=color.white, text_size=infoTextSize)
+        table.cell(panel, 1, 3, "N / НИЧЬИ", text_color=color.white, text_size=infoTextSize)
         table.cell(panel, 2, 3, "ВЕРНЫХ", text_color=color.white, text_size=infoTextSize)
         first = infoPage == "Эффективность 1" ? 0 : infoPage == "Эффективность 2" ? 5 : 10
         for j = first to math.min(first + 4, 10)
@@ -1553,8 +1563,8 @@ if barstate.islast
             rate = w + l > 0 ? 100.0 * w / (w + l) : na
             rr = 4 + j - first
             table.cell(panel, 0, rr, array.get(moduleNames, j), text_color=color.white, text_size=infoTextSize)
-            table.cell(panel, 1, rr, str.tostring(w + l + d), text_color=color.white, text_size=infoTextSize)
-            table.cell(panel, 2, rr, na(rate) ? "—" : str.tostring(rate, "#.0") + "%", text_color=na(rate) ? color.silver : rate >= 50 ? color.lime : color.red, text_size=infoTextSize)
+            table.cell(panel, 1, rr, str.tostring(w + l)+" / "+str.tostring(d), text_color=color.white, text_size=infoTextSize)
+            table.cell(panel, 2, rr, na(rate) ? "—" : str.tostring(rate, "#.0") + "%", text_color=na(rate) or w+l<30 ? color.silver : rate > finalBreakEven ? color.lime : color.red, text_size=infoTextSize)
         if first == 10
             table.cell(panel, 0, 5, "ПОКУПКА", text_color=color.lime, text_size=infoTextSize)
             table.cell(panel, 1, 5, str.tostring(buyWins + buyLosses), text_color=color.white, text_size=infoTextSize)
