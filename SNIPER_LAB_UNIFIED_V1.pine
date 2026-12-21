@@ -1,5 +1,5 @@
 //@version=6
-indicator("SNIPER LAB V7.3 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.3", overlay=true, max_labels_count=30, max_lines_count=30)
+indicator("SNIPER LAB V7.4 | ЕДИНАЯ СИСТЕМА", shorttitle="SNIPER LAB V7.4", overlay=true, max_labels_count=30, max_lines_count=30)
 
 // Единый прототип: 15 модулей работают внутри одного скрипта.
 // На графике остаются только итоговое решение и необязательные ближайшие уровни.
@@ -1130,7 +1130,8 @@ v72LocalPage = infoPage == "ПРОВЕРКА M1"
 v6Page = infoPage == "ГЛАВНАЯ V7" or v7StatsPage or v72LocalPage
 v6Mode = input.string("Баланс демо","V6: допуск",options=["Баланс демо","Строгий"],group=G_MAIN)
 v6Min = input.int(40,"V6: минимум исходов модели",minval=20,maxval=200,group=G_MAIN)
-v6Window = input.int(600,"V6: память свечей",minval=200,maxval=1500,group=G_MAIN)
+v74All = input.bool(true,"V7: вся доступная история",group=G_MAIN)
+v6Window = input.int(600,"V7: свежая память ×3 / лимит при выкл. всей истории",minval=200,maxval=1500,group=G_MAIN)
 v6Reg = regTrend ? 0 : regRange ? 1 : 2
 var array<int> v6W = array.new_int(72,0)
 var array<int> v6L = array.new_int(72,0)
@@ -1173,7 +1174,7 @@ if v6Page and finalM1 and barstate.isconfirmed
                     array.set(v63RecentW,ix,math.max(0,array.get(v63RecentW,ix)-1))
                 else if out<0
                     array.set(v63RecentL,ix,math.max(0,array.get(v63RecentL,ix)-1))
-    if bar_index>=v6Window+expirationBars and time_close[v6Window]-time_close[v6Window+expirationBars]==60000*expirationBars
+    if not v74All and bar_index>=v6Window+expirationBars and time_close[v6Window]-time_close[v6Window+expirationBars]==60000*expirationBars
         ov6=array.from(rawDecision[v6Window+expirationBars],vMomentum[v6Window+expirationBars],vPressure[v6Window+expirationBars],vReversal[v6Window+expirationBars],vExhaustion[v6Window+expirationBars],vStructure[v6Window+expirationBars],vLiquidity[v6Window+expirationBars],vDisplacement[v6Window+expirationBars],vEfficiency[v6Window+expirationBars],vRegime[v6Window+expirationBars],vMtf[v6Window+expirationBars],vDistance[v6Window+expirationBars])
         for j=0 to 11
             for signIdx=0 to 1
@@ -1183,7 +1184,7 @@ if v6Page and finalM1 and barstate.isconfirmed
                     array.set(v6W,ix,math.max(0,array.get(v6W,ix)-1))
                 else if out<0
                     array.set(v6L,ix,math.max(0,array.get(v6L,ix)-1))
-    if bar_index>=v6Window+expirationBars
+    if bar_index>=(v74All ? v63Recent+expirationBars : v6Window+expirationBars)
         v6Covered+=1
         for j=0 to 11
             for signIdx=0 to 1
@@ -1276,7 +1277,7 @@ if v6Page and finalM1 and barstate.isconfirmed
             if bar_index>=trainAge+h and time_close[trainAge]-time_close[trainAge+h]==60000*h
                 d2=m==0 ? v72Trend[trainAge+h] : m==1 ? v72Impulse[trainAge+h] : v72Reverse[trainAge+h]
                 f_v72_update(v72TrainW,v72TrainL,ix,d2*(close[trainAge]-close[trainAge+h]),1)
-            if bar_index>=v6Window+h and time_close[v6Window]-time_close[v6Window+h]==60000*h
+            if not v74All and bar_index>=v6Window+h and time_close[v6Window]-time_close[v6Window+h]==60000*h
                 d3=m==0 ? v72Trend[v6Window+h] : m==1 ? v72Impulse[v6Window+h] : v72Reverse[v6Window+h]
                 f_v72_update(v72TrainW,v72TrainL,ix,d3*(close[v6Window]-close[v6Window+h]),-1)
             tw=array.get(v72TrainW,ix)
@@ -1292,7 +1293,7 @@ if v6Page and finalM1 and barstate.isconfirmed
         array.set(v72Selected,h-3,bestModel)
         int direction=0
         float weight=0.0
-        if bestModel>=0 and bar_index>=v6Window+h
+        if bestModel>=0 and bar_index>=(v74All ? v72Recent+2*h : v6Window+h)
             baseModel=bestModel%3
             inverse=bestModel>=3
             ix=(h-3)*3+baseModel
@@ -1482,7 +1483,7 @@ if barstate.islast
         shownModel=active6 ? v6LockedModel : v6ObservedModel
         modelText=shownModel>=0 ? array.get(v6Names,int(math.floor(shownModel/2)))+(shownModel%2==1 ? " О" : " П") : "—"
         net6=wins*finalPayout/100-losses
-        f_module_cell(panel,0,"SNIPER 7.3",finalM1 and expirationBars==1 ? decision : "НУЖЕН M1 / 1","ДЕМО",decisionColor)
+        f_module_cell(panel,0,"SNIPER 7.4",finalM1 and expirationBars==1 ? decision : "НУЖЕН M1 / 1","ДЕМО",decisionColor)
         f_module_cell(panel,1,"ЭКСПИРАЦИЯ",active6 ? str.tostring(remainingSeconds)+" с" : "—",str.tostring(expirationBars)+" мин",color.white)
         f_module_cell(panel,2,"МОДЕЛЬ",modelText,active6 ? "Ур. "+str.tostring(v6LockedQuality) : "Кандидат",color.white)
         f_module_cell(panel,3,"РЫНОК",regTrend ? "ТРЕНД" : regRange ? "БОКОВИК" : "ПЕРЕХОД","Вес "+str.tostring(v73Weight,"#.00"),color.white)
@@ -1490,7 +1491,7 @@ if barstate.islast
         f_module_cell(panel,5,"ПРОГНОЗЫ",str.tostring(wins+losses+draws),str.tostring(wins)+"/"+str.tostring(losses),color.white)
         f_module_cell(panel,6,"ТОЧНОСТЬ",wins+losses>0 ? str.tostring(100.0*wins/(wins+losses),"#.0")+"%" : "—","Безуб. "+str.tostring(finalBreakEven,"#.0")+"%",color.white)
         f_module_cell(panel,7,"ИТОГ",str.tostring(net6,"#.0"),"Сер. "+str.tostring(worstLossStreak)+" · "+str.tostring(100.0*(wins+losses+draws)/math.max(1,v6Covered),"#.0")+"%",net6>0 ? color.lime : net6<0 ? color.red : color.silver)
-        f_module_cell(panel,8,"СТАТУС",not finalM1 ? "M1" : bar_index<v6Window+expirationBars ? "ОБУЧЕНИЕ" : active6 ? "ПРОГНОЗ" : "ОЖИДАНИЕ",active6 ? "ДЕМО" : v6ObservedModel<0 ? "Мало данных" : "Нет допуска",color.orange)
+        f_module_cell(panel,8,"СТАТУС",not finalM1 ? "M1" : bar_index<(v74All ? v63Recent+expirationBars : v6Window+expirationBars) ? "ОБУЧЕНИЕ" : active6 ? "ПРОГНОЗ" : "ОЖИДАНИЕ","Св. "+str.tostring(bar_index+1),color.orange)
     if v7StatsPage
         table.cell(panel,0,0,"МИН / МОД.",text_color=color.white,text_size=infoTextSize)
         table.cell(panel,1,0,"ОБУЧ / ПРОВ",text_color=color.white,text_size=infoTextSize)
